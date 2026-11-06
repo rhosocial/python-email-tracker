@@ -1,7 +1,9 @@
 # python-email-tracker 项目规则
 
 > 本文件为初版，随设计定稿迭代。市场调研与设计决策的完整记载见本地
-> `.claude/plan/2026-11-06/`（不纳入 git 跟踪）。
+> `.claude/plan/2026-11-06/`（不纳入 git 跟踪），其中包含组织级决议：
+> 家族名 Agent Data Plane、框架名 python-agentplane（待 email-tracker 第二实例
+> 截面收敛后建仓，届时吸收 python-mcpserver）、模式名 Service-MVC-App。
 
 ## 项目定位
 
@@ -47,7 +49,9 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 
 - **ORM**: rhosocial-activerecord（**PostgreSQL 后端**——中心化部署、大体量缓存，
   不用 SQLite）
-- **MCP 基础层**: rhosocial-mcpserver
+- **MCP 基础层**: rhosocial-mcpserver（**过渡依赖**：能力未来并入框架
+  `python-agentplane`，mcpserver 冻结于最后一个 1.0 线版本；本项目先按其现状取样，
+  P0/P2 期间不追求接口前瞻）
 - **存储**: PostgreSQL（FTS 先用 pg_trgm + GIN；中文解析器 zhparser/pg_jieba 为
   部署可选项，核心不强依赖非标扩展）
 - **Python**: 3.10+

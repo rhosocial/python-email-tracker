@@ -33,6 +33,10 @@ dependencies = [
     # PostgreSQL (centralized deployment, large volume).
     "rhosocial-activerecord-postgres",
     "rhosocial-mcpserver>=1.0.0.dev1",
+    # Transitional dependency: rhosocial-mcpserver's capabilities will be
+    # absorbed into the future `python-agentplane` framework (org decision,
+    # 2026-11-06); mcpserver freezes at its last 1.0-line release and this
+    # library stays on it until the framework lands.
     # rhosocial.mcpserver imports the real `httpx` at module level (mcp ships
     # httpx2 instead), so the MCP adapter cannot import without it. Declared
     # here until the sibling project adds it to its own dependencies.
