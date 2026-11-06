@@ -1,0 +1,110 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rhosocial-email-tracker"
+version = "0.0.1.dev1"
+description = "Email tracking, caching and retrieval service for LLM coding agents (MCP / REST / CLI)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "Rho Social" },
+]
+keywords = ["email", "imap", "smtp", "pop3", "mcp", "tracking", "llm", "agent"]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+]
+
+dependencies = [
+    "rhosocial-activerecord",
+    # The library is a single repo: provider modules live inside it. The
+    # PostgreSQL backend is required because the cache/storage layer targets
+    # PostgreSQL (centralized deployment, large volume).
+    "rhosocial-activerecord-postgres",
+    "rhosocial-mcpserver>=1.0.0.dev1",
+    # rhosocial.mcpserver imports the real `httpx` at module level (mcp ships
+    # httpx2 instead), so the MCP adapter cannot import without it. Declared
+    # here until the sibling project adds it to its own dependencies.
+    "httpx>=0.27",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.31.1",
+    "psycopg[binary]>=3.1",
+]
+
+[project.scripts]
+# To be wired up with the CLI adapter when it lands (ops-only; the CLI is not
+# a primary mail-access path).
+rhosocial-email-tracker = "rhosocial.email_tracker.adapters.cli.main:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "pytest-mock",
+    "ruff",
+    "black",
+    "isort",
+    "mypy",
+]
+
+[project.urls]
+Homepage = "https://github.com/rhosocial/python-email-tracker"
+Repository = "https://github.com/rhosocial/python-email-tracker"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+# rhosocial/ is a PEP 420 namespace so this can coexist with
+# rhosocial.activerecord and rhosocial.mcpserver in one environment.
+namespaces = true
+
+[tool.ruff]
+line-length = 100
+# The floor, not the runtime: like its sibling services, the library targets
+# 3.10+ syntax while installed environments may be newer.
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "A", "C4", "T20"]
+ignore = ["B008", "A002"]
+
+[tool.ruff.lint.per-file-ignores]
+# The CLI's stdout is its product, not debug output.
+"src/**/adapters/cli/**" = ["T201"]
+# Diagnostic scripts print by design.
+"scripts/**" = ["T201", "E501"]
+
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_mode = "auto"
