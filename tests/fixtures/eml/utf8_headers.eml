@@ -1,0 +1,9 @@
+From: 李四 <lisi@example.com>
+To: 王五 <wangwu@example.com>
+Subject: 直接 UTF-8 主题
+Date: Sun, 21 Jan 2024 11:00:00 +0800
+Message-ID: <utf8-1@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+UTF-8 headers, no encoded words.

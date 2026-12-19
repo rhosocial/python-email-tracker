@@ -1,0 +1,11 @@
+From: child@example.com
+To: parent@example.com
+Date: Mon, 22 Jan 2024 10:00:00 +0000
+Message-ID: <child-3@example.com>
+In-Reply-To: <parent-2@example.com>
+References: <root-1@example.com> <parent-2@example.com>
+Subject: Re: Thread root
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+A reply in a thread.

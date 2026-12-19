@@ -1,0 +1,26 @@
+From: sender@example.com
+To: recipient@example.com
+Date: Sat, 20 Jan 2024 07:00:00 +0000
+Message-ID: <params-1@example.com>
+Subject: Parameter encodings
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="param-boundary"
+
+--param-boundary
+Content-Type: text/plain; charset=utf-8
+
+Two attachments with encoded filenames.
+
+--param-boundary
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename*0*=utf-8''%E5%B9%B4%E6%8A%A5; filename*1*=%2Epdf
+Content-Transfer-Encoding: base64
+
+YW5udWFsIHJlcG9ydA==
+--param-boundary
+Content-Type: text/plain; name="=?UTF-8?B?5oql5ZGKLnR4dA==?="
+Content-Disposition: attachment; filename="=?UTF-8?B?5oql5ZGKLnR4dA==?="
+Content-Transfer-Encoding: quoted-printable
+
+legacy filename
+--param-boundary--

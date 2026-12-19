@@ -1,0 +1,13 @@
+From: broken@example.com
+Subject: =?UTF-8?B?not-valid-base64!!?=
+Date: not a real date
+Message-ID: no-angle-brackets@example.com
+Broken header without a colon
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="declared-but-missing"
+
+--declared-but-missing
+Content-Type: text/plain; charset=x-unknown-charset
+Content-Transfer-Encoding: base64
+
+@@@not base64 at all@@@
