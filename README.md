@@ -29,6 +29,26 @@ callers interact by protocol and know exactly what a given provider supports.
 
 Status: planning. See `AGENTS.md` for working rules and the design documents.
 
+## MCP surface
+
+The mailbox MCP server runs over Streamable HTTP:
+
+```bash
+EMAIL_TRACKER_TOKEN=<bearer-token> rhosocial-email-tracker-mcp
+```
+
+Tools: `whoami`, `list_messages`, `get_message_summary`, `get_message_body`,
+`append_message`, `delete_message`. Inputs and outputs are typed Pydantic
+models; identity always comes from the bearer token, never from a tool
+argument.
+
+Configuration is read from `EMAIL_TRACKER_*` variables: `BIND_HOST`,
+`BIND_PORT`, `PUBLIC_URL`, `TOKEN` / `TOKEN_FILE`, `TOKEN_SCOPES`,
+`TOKEN_SUBJECT`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `LOG_LEVEL`.
+
+The same ASGI surface serves `/.well-known/agent-app.json` (the application
+manifest), `/livez` (zero I/O) and `/readyz` (one store round trip).
+
 ## License
 
 Apache-2.0

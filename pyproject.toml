@@ -33,6 +33,10 @@ dependencies = [
     # PostgreSQL (centralized deployment, large volume).
     "rhosocial-activerecord-postgres",
     "rhosocial-mcpserver>=1.0.0.dev1",
+    # Imported directly by the MCP adapter (MCPServer, AuthSettings,
+    # TransportSecuritySettings); a transitive dependency is not a contract.
+    "mcp>=2.1.0",
+    "pydantic>=2.12.0",
     # Transitional dependency: rhosocial-mcpserver's capabilities will be
     # absorbed into the future `python-agentplane` framework (org decision,
     # 2026-11-06); mcpserver freezes at its last 1.0-line release and this
@@ -50,6 +54,8 @@ dependencies = [
 # To be wired up with the CLI adapter when it lands (ops-only; the CLI is not
 # a primary mail-access path).
 rhosocial-email-tracker = "rhosocial.email_tracker.adapters.cli.main:main"
+# The mailbox MCP server over Streamable HTTP.
+rhosocial-email-tracker-mcp = "rhosocial.email_tracker.adapters.mcp.server:main"
 
 [project.optional-dependencies]
 dev = [
@@ -113,6 +119,13 @@ check_untyped_defs = true
 no_implicit_optional = true
 warn_redundant_casts = true
 warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# Sibling and SDK packages are installed editable from source trees that do
+# not ship a py.typed marker; their runtime is real, their typing surface is
+# not declared.
+module = ["mcp.*", "mcp_types.*", "rhosocial.mcpserver.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
