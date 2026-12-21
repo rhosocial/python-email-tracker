@@ -43,9 +43,10 @@ class InMemoryMailboxStore(MailboxStore):
 
     def list(self, query: MailboxQuery | None = None) -> tuple[MessageSummary, ...]:  # noqa: A003
         summaries = tuple(self.summary(record) for record in self.ordered_records())
-        if query is None:
-            return summaries
-        return query.apply(summaries)
+        return (query if query is not None else MailboxQuery()).apply(summaries)
+
+    def count_matches(self, query: MailboxQuery) -> int:
+        return sum(1 for record in self.ordered_records() if query.matches(self.summary(record)))
 
     def get(self, uid: str) -> MailMessage | None:
         record = self.records.get(uid)
@@ -98,6 +99,9 @@ class AsyncInMemoryMailboxStore(AsyncMailboxStore):
         self, query: MailboxQuery | None = None
     ) -> tuple[MessageSummary, ...]:
         return self.store.list(query)
+
+    async def count_matches(self, query: MailboxQuery) -> int:
+        return self.store.count_matches(query)
 
     async def get(self, uid: str) -> MailMessage | None:
         return self.store.get(uid)

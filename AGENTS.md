@@ -52,6 +52,8 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 - **MCP 基础层**: rhosocial-mcpserver（**过渡依赖**：能力未来并入框架
   `python-agentplane`，mcpserver 冻结于最后一个 1.0 线版本；本项目先按其现状取样，
   P0/P2 期间不追求接口前瞻）
+- **身份（按模式可选）**: rhosocial-user（`local` 模式，运行期可选，缺包时 static /
+  agentplane 模式照常启动）
 - **存储**: PostgreSQL（FTS 先用 pg_trgm + GIN；中文解析器 zhparser/pg_jieba 为
   部署可选项，核心不强依赖非标扩展）
 - **Python**: 3.10+
@@ -83,8 +85,45 @@ src/rhosocial/email_tracker/
 └── adapters/        # mcp/（tools + resources）、rest/（ops + 隐私通道）、cli/
 ```
 
+## 身份系统（2026-12-21 拍板）
+
+一次部署只选**一个**身份系统，运行期不可切换；`EMAIL_TRACKER_IDENTITY_SYSTEM` 取值
+`static` / `local` / `agentplane`，未设置时保持历史行为 `static`。启动时拒绝自相矛盾的
+配置（静态令牌与身份库设置并存、agentplane 缺 issuer/JWKS 等），不做"哪个优先"的猜测。
+
+| 模式 | 身份来源 | 主体（subject） | 用途 |
+|---|---|---|---|
+| `static` | `EMAIL_TRACKER_TOKEN(_FILE)` 单一运算符令牌 | 配置的 subject（默认 `operator`） | 单用户、开发、兼容 |
+| `local` | 随部署内置的 rhosocial-user 应用；不透明访问令牌 | `str(user.id)` | 小团队自有账号 |
+| `agentplane` | Keycloak 签发的 JWT，本地验签 | Keycloak `sub` 原样 | 接中心授权服务器 |
+
+- **主体永远是字符串**：本地整数用户 id 取 `str()`，Keycloak 是 `sub`，静态模式是配置值。
+  下游（`Actor.subject`、审计、将来的存储行）只认这一种形状，切换身份系统不改变存储格式。
+- **local 模式不拥有用户表**：只通过 rhosocial-user 的公开 helper 读取身份库
+  （`rhosocial.user.app.local.auth.authenticate_access_token_async`），scopes 取自令牌行。
+  本项目不存凭据、不建第二套用户体系、不写身份表 SQL。
+- **身份库连接独立**：`EMAIL_TRACKER_IDENTITY_CONNECTION` 或
+  `EMAIL_TRACKER_IDENTITY_DB_*`（`BACKEND` / `HOST` / `PORT` / `NAME` / `USER` /
+  `PASSWORD` / `SQLITE_PATH`）；未给身份专用设置时回落到应用自己的连接
+  `EMAIL_TRACKER_CONNECTION`。绑定范围**恰好四个模型**：`AsyncUser`、`AsyncUserInfo`、
+  `AsyncUserSession`、`AsyncUserAccessToken`；首次凭据检查时惰性绑定一次。
+  `rhosocial.user` 始终是运行期可选依赖，只在方法内延迟 import。
+- **agentplane 模式**：`EMAIL_TRACKER_IDENTITY_ISSUER` / `_JWKS_URI` / `_AUDIENCE`，
+  由 `rhosocial.mcpserver.JwtTokenVerifier` 本地验签；绝不按请求头或工具参数逐请求切换
+  发行者。非 loopback 必须使用 https 的 `public_url`。
+- **浏览器面尚不存在**：目前只接入不透明访问令牌（`Authorization: Bearer`）。
+  将来有浏览器面时，`RHOSOCIAL_SESSION` 走 `authenticate_session_async`，届时再议。
+- **身份只有一个出口**：`Actor` 是唯一的表面值对象，`current_principal()` 是唯一读取入口；
+  任何工具都不得出现 `user_id` / `principal` / `actor` 参数。
+- **清单随模式变化**：`IdentityView.binding` 为 `service_token`（static）、`local_token`
+  （local，无 Keycloak audience）或 `token_claims`（agentplane）；`capabilities` 发布
+  `identity_system`。
+
 ## 遗留决策
 
-- **identity / 多租户**：`account.identity` 字段已预留；首期是否在同一 PostgreSQL 上
-  支持多独立身份区未定，决定 REST 运维口鉴权复杂度与 storage schema 分层方式，
-  P0 前必须拍板。
+- **多租户**：`account.identity` 字段已预留。当前一次部署对应一个身份库、一个身份系统；
+  是否在同一 PostgreSQL 上支持多独立身份区仍未定，它决定 REST 运维口鉴权复杂度与
+  storage schema 分层方式，落 storage 前必须拍板。
+- **邮箱的 owner 维度**：当前内存邮箱没有 owner 维度，所有调用者读同一个邮箱。接
+  PostgreSQL storage 时再决定行是否携带规范 subject（`Actor.subject`）以及过滤方式；
+  本次不预先改造邮箱存储。

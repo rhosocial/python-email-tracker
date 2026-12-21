@@ -19,11 +19,12 @@ from rhosocial.mcpserver.identity import reset_current_principal, set_current_pr
 from rhosocial.email_tracker import __version__
 from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
 from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
-from rhosocial.email_tracker.adapters.mcp.identity import BearerActorReader
+from rhosocial.email_tracker.adapters.mcp.identity import Actor, BearerActorReader
 from rhosocial.email_tracker.adapters.mcp.manifest import (
     AppManifestDocument,
     MailManifestBuilder,
 )
+from rhosocial.email_tracker.adapters.mcp.schemas import ActorView
 from rhosocial.email_tracker.adapters.mcp.scopes import APP_ID, SCOPES, TOOL_SCOPES
 from rhosocial.email_tracker.adapters.mcp.server import EmailTrackerServer
 from rhosocial.email_tracker.adapters.mcp.service import (
@@ -130,7 +131,10 @@ class TestManifest:
         assert manifest.identity.scopes == SCOPES
         assert [item.name for item in manifest.permissions] == list(SCOPES)
         assert all(item.name.startswith("mail.") for item in manifest.permissions)
-        assert manifest.capabilities == {"directory_snapshot": False}
+        assert manifest.capabilities == {
+            "directory_snapshot": False,
+            "identity_system": "static",
+        }
 
     def test_document_carries_no_credential(self) -> None:
         payload = MailManifestBuilder(Settings.make("super-secret")).build()
@@ -224,7 +228,66 @@ class TestBearerActorReader:
             reset_current_principal(reset)
         assert actor.subject == "alice"
         assert actor.client_id == "web"
+        assert actor.kind == "user"
         assert actor.scopes == tuple(sorted(SCOPES))
+
+
+class FabricatedPrincipal:
+    """The parts of a verified principal the actor projection reads.
+
+    Hand-built rather than imported: the projection is duck-typed, and the
+    installed library may predate ``kind``.
+    """
+
+    def __init__(
+        self,
+        *,
+        subject: str,
+        client_id: str,
+        kind: str = "user",
+        scopes: frozenset[str] = frozenset(),
+    ) -> None:
+        self.subject = subject
+        self.central_user_id = subject
+        self.client_id = client_id
+        self.kind = kind
+        self.scopes = scopes
+
+    @property
+    def effective_subject(self) -> str:
+        """The identity the principal acts as, as the framework projects it."""
+        return self.client_id if self.kind == "service" else self.subject
+
+
+class TestActorProjection:
+    def test_a_service_principal_is_keyed_by_its_client_id(self) -> None:
+        """A service acts as its client, not as its service-account user."""
+        actor = Actor.from_principal(
+            FabricatedPrincipal(
+                subject="service-account-svc",
+                client_id="svc-client",
+                kind="service",
+            )
+        )
+
+        assert actor.subject == "svc-client"
+        assert actor.client_id == "svc-client"
+        assert actor.kind == "service"
+
+    def test_a_user_principal_is_unchanged(self) -> None:
+        actor = Actor.from_principal(
+            FabricatedPrincipal(subject="alice", client_id="web", scopes=frozenset(SCOPES))
+        )
+
+        assert actor.subject == "alice"
+        assert actor.client_id == "web"
+        assert actor.kind == "user"
+        assert actor.scopes == tuple(sorted(SCOPES))
+
+    def test_the_view_carries_the_kind(self) -> None:
+        actor = Actor(subject="svc-client", client_id="svc-client", kind="service")
+
+        assert ActorView.from_actor(actor).kind == "service"
 
 
 class TestMailSurface:

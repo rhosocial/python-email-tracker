@@ -10,6 +10,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.parser import BytesHeaderParser
+from typing import ClassVar
 
 from rhosocial.email_tracker.core.message.address import EmailAddress
 from rhosocial.email_tracker.core.message.envelope import Envelope
@@ -80,7 +81,15 @@ class MessageSummary:
 
 @dataclass(frozen=True, slots=True)
 class MailboxQuery:
-    """Filter and window applied by MailboxStore.list."""
+    """Filter and window applied by MailboxStore.list.
+
+    The window is always bounded: ``limit`` defaults to the maximum page size
+    and may not exceed it, so leaving the field out can never ask a mailbox for
+    an unbounded number of summaries.
+    """
+
+    #: The largest page one query may return.
+    MAX_PAGE_SIZE: ClassVar[int] = 100
 
     sender: str | None = None
     subject: str | None = None
@@ -88,7 +97,11 @@ class MailboxQuery:
     until: datetime | None = None
     flags: frozenset[str] = frozenset()
     offset: int = 0
-    limit: int | None = None
+    limit: int = MAX_PAGE_SIZE
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.limit <= self.MAX_PAGE_SIZE:
+            raise ValueError(f"limit must be between 1 and {self.MAX_PAGE_SIZE}")
 
     def matches(self, summary: MessageSummary) -> bool:
         """Whether *summary* satisfies every populated filter."""
@@ -118,13 +131,9 @@ class MailboxQuery:
         return True
 
     def apply(self, summaries: Sequence[MessageSummary]) -> tuple[MessageSummary, ...]:
-        """Filter, then apply offset and limit."""
+        """Filter, then apply offset and the bounded page size."""
         matched = [summary for summary in summaries if self.matches(summary)]
-        start = self.offset
-        windowed = matched[start:]
-        if self.limit is not None:
-            windowed = windowed[: self.limit]
-        return tuple(windowed)
+        return tuple(matched[self.offset : self.offset + self.limit])
 
     @classmethod
     def as_utc(cls, moment: datetime) -> datetime:
@@ -143,7 +152,11 @@ class MailboxStore(ABC):
 
     @abstractmethod
     def list(self, query: MailboxQuery | None = None) -> tuple[MessageSummary, ...]:
-        """Summaries in ascending UID order, optionally filtered."""
+        """Summaries in ascending UID order, optionally filtered and always bounded."""
+
+    @abstractmethod
+    def count_matches(self, query: MailboxQuery) -> int:
+        """Number of stored messages satisfying *query*'s filters, ignoring its window."""
 
     @abstractmethod
     def get(self, uid: str) -> MailMessage | None:
@@ -172,7 +185,11 @@ class AsyncMailboxStore(ABC):
 
     @abstractmethod
     async def list(self, query: MailboxQuery | None = None) -> tuple[MessageSummary, ...]:
-        """Summaries in ascending UID order, optionally filtered."""
+        """Summaries in ascending UID order, optionally filtered and always bounded."""
+
+    @abstractmethod
+    async def count_matches(self, query: MailboxQuery) -> int:
+        """Number of stored messages satisfying *query*'s filters, ignoring its window."""
 
     @abstractmethod
     async def get(self, uid: str) -> MailMessage | None:

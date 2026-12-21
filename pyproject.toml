@@ -123,8 +123,9 @@ warn_unused_ignores = true
 [[tool.mypy.overrides]]
 # Sibling and SDK packages are installed editable from source trees that do
 # not ship a py.typed marker; their runtime is real, their typing surface is
-# not declared.
-module = ["mcp.*", "mcp_types.*", "rhosocial.mcpserver.*"]
+# not declared.  rhosocial.user is optional at runtime (local identity mode
+# only) and is imported lazily, so it may be absent entirely.
+module = ["mcp.*", "mcp_types.*", "rhosocial.mcpserver", "rhosocial.mcpserver.*", "rhosocial.user.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

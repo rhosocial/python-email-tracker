@@ -22,6 +22,10 @@ documents it in its own module.
 ``PrincipalScopedQuery`` nor ``PrincipalOwnedMixin``, so there is no local
 principal projection to create.  The identity is still published for the tools
 to report -- it is just not persisted.
+
+The identity system is selected here, once: the static operator token, the
+local rhosocial-user access token, or the Keycloak JWT verifier.  Nothing
+downstream branches on the choice -- the tools only see ``Actor``.
 """
 
 from __future__ import annotations
@@ -31,10 +35,21 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from rhosocial.mcpserver import ServiceConfig, auth_settings, build_mcp_app
+from rhosocial.mcpserver import (
+    ConfigurationError,
+    ServiceConfig,
+    auth_settings,
+    build_mcp_app,
+)
 
-from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
-from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
+from rhosocial.email_tracker.adapters.mcp.agentplane_auth import AgentplaneTokenSource
+from rhosocial.email_tracker.adapters.mcp.auth import (
+    BearerCredentialSource,
+    StaticBearerCredentialSource,
+)
+from rhosocial.email_tracker.adapters.mcp.config import IdentitySystem, MailServerSettings
+from rhosocial.email_tracker.adapters.mcp.identity_connection import IdentityConnection
+from rhosocial.email_tracker.adapters.mcp.local_auth import LocalAccessTokenSource
 from rhosocial.email_tracker.adapters.mcp.manifest import MailManifestBuilder
 from rhosocial.email_tracker.adapters.mcp.scopes import SCOPES, TOOL_SCOPES
 from rhosocial.email_tracker.adapters.mcp.service import AsyncMailboxService
@@ -72,11 +87,15 @@ Mailbox access for coding agents, over one mailbox store.
         self.store = store
         self.service = AsyncMailboxService(store)
         self.catalog = AsyncMailboxToolCatalog(self.service)
-        self.credential_source = StaticBearerCredentialSource(
-            settings.bearer_token.get_secret_value(),
-            settings.token_scopes,
-            settings.token_subject,
+        # Local mode binds exactly four rhosocial-user models to the identity
+        # database; the holder resolves the connection now but connects only
+        # on the first credential check.
+        self.identity_connection: IdentityConnection | None = (
+            IdentityConnection.from_settings(settings)
+            if settings.identity_system is IdentitySystem.LOCAL
+            else None
         )
+        self.credential_source: BearerCredentialSource = self.build_credential_source()
         self.service_config = ServiceConfig(
             scopes=SCOPES,
             tool_scopes=TOOL_SCOPES,
@@ -86,6 +105,27 @@ Mailbox access for coding agents, over one mailbox store.
         self.manifest = MailManifestBuilder(settings).build()
         self.mcp_server = self.build_mcp_server()
         self.asgi = self.build_asgi_app()
+
+    def build_credential_source(self) -> BearerCredentialSource:
+        """Select the one verifier this deployment's identity system uses."""
+        system = self.settings.identity_system
+        if system is IdentitySystem.LOCAL:
+            if self.identity_connection is None:  # pragma: no cover - set above
+                raise ConfigurationError("local identity system without a connection")
+            return LocalAccessTokenSource(
+                self.identity_connection,
+                resource=self.settings.mcp_url,
+            )
+        if system is IdentitySystem.AGENTPLANE:
+            return AgentplaneTokenSource.from_settings(self.settings)
+        token = self.settings.bearer_token
+        if token is None:  # pragma: no cover - refused by the settings validator
+            raise ConfigurationError("the static identity system requires a bearer token")
+        return StaticBearerCredentialSource(
+            token.get_secret_value(),
+            self.settings.token_scopes,
+            self.settings.token_subject,
+        )
 
     def build_mcp_server(self) -> MCPServer[Any]:
         """Construct the SDK server with authentication wired in."""

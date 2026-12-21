@@ -51,11 +51,17 @@ class ActorView(ToolModel):
     subject: str
     client_id: str
     scopes: tuple[str, ...] = ()
+    kind: str = "user"
 
     @classmethod
     def from_actor(cls, actor: Actor) -> ActorView:
         """Project the internal actor value."""
-        return cls(subject=actor.subject, client_id=actor.client_id, scopes=actor.scopes)
+        return cls(
+            subject=actor.subject,
+            client_id=actor.client_id,
+            scopes=actor.scopes,
+            kind=actor.kind,
+        )
 
 
 class MessageSummaryView(ToolModel):
@@ -99,11 +105,11 @@ class MailboxQueryInput(ToolModel):
     until: datetime | None = Field(default=None, description="Only messages dated at or before.")
     flags: tuple[str, ...] = Field(default=(), description="Flags the message must carry.")
     offset: int = Field(default=0, ge=0, description="Number of matches to skip.")
-    limit: int | None = Field(
+    limit: int = Field(
         default=25,
         ge=1,
-        le=100,
-        description="Maximum summaries to return (1-100); null returns every match.",
+        le=MailboxQuery.MAX_PAGE_SIZE,
+        description="Maximum summaries to return (1-100).",
     )
 
     @model_validator(mode="after")
@@ -127,7 +133,7 @@ class MailboxQueryInput(ToolModel):
         )
 
     def matches_only(self) -> MailboxQuery:
-        """The same filters with no window, for counting all matches."""
+        """The same filters, for counting every match rather than one page."""
         return MailboxQuery(
             sender=self.sender,
             subject=self.subject,
@@ -143,7 +149,7 @@ class ListMessagesResult(ToolModel):
     items: tuple[MessageSummaryView, ...]
     total: int
     offset: int
-    limit: int | None
+    limit: int
     has_more: bool
 
 

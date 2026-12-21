@@ -23,7 +23,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from rhosocial.email_tracker import __version__
-from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
+from rhosocial.email_tracker.adapters.mcp.config import IdentitySystem, MailServerSettings
 from rhosocial.email_tracker.adapters.mcp.scopes import (
     APP_ID,
     MESSAGE_READ,
@@ -57,10 +57,15 @@ class PermissionView(ManifestModel):
 
 
 class IdentityView(ManifestModel):
-    """How a caller's credential is bound to this application."""
+    """How a caller's credential is bound to this application.
+
+    ``audience`` is empty when the binding has no external audience to name --
+    local mode has no Keycloak realm, and inventing one would send the
+    management plane looking for an issuer that does not exist.
+    """
 
     binding: str = "service_token"
-    audience: str
+    audience: str = ""
     scopes: tuple[str, ...] = ()
 
 
@@ -171,7 +176,9 @@ class MailManifestBuilder:
     LICENSE = "Apache-2.0"
     LANGUAGES = ("en", "zh-CN", "ar", "fr", "ru", "es")
     DEFAULT_LANGUAGE = "en"
-    BINDING = "service_token"
+    STATIC_BINDING = "service_token"
+    LOCAL_BINDING = "local_token"
+    AGENTPLANE_BINDING = "token_claims"
     PERMISSION_LABELS = {
         MESSAGE_READ: {
             "en": "Read messages",
@@ -197,12 +204,45 @@ class MailManifestBuilder:
         )
 
     def identity(self) -> IdentityView:
-        """The standalone binding: one operator token carrying the vocabulary."""
-        return IdentityView(
-            binding=self.BINDING,
-            audience=APP_ID,
-            scopes=SCOPES,
-        )
+        """The binding of the identity system this deployment selected."""
+        system = self.settings.identity_system
+        if system is IdentitySystem.LOCAL:
+            return IdentityView(binding=self.LOCAL_BINDING, audience="", scopes=SCOPES)
+        if system is IdentitySystem.AGENTPLANE:
+            return IdentityView(
+                binding=self.AGENTPLANE_BINDING,
+                audience=self.agentplane_audience(),
+                scopes=SCOPES,
+            )
+        return IdentityView(binding=self.STATIC_BINDING, audience=APP_ID, scopes=SCOPES)
+
+    def agentplane_audience(self) -> str:
+        """The primary ``aud`` a Keycloak token must carry.
+
+        The verifier accepts every configured audience; the manifest can name
+        one, so it names the first, falling back to the MCP resource URL --
+        the same default the verifier applies.
+        """
+        if self.settings.identity_audience:
+            return self.settings.identity_audience[0]
+        return self.settings.mcp_url
+
+    def capabilities(self) -> dict[str, Any]:
+        """What this deployment's identity system can do.
+
+        ``directory_snapshot`` stays false in every mode: this service does
+        not receive a directory of users from the management plane.  The
+        system name is published so the plane can tell which binding the
+        document describes without inferring it from ``binding`` alone.
+        """
+        resolved: dict[str, Any] = {
+            "directory_snapshot": False,
+            "identity_system": self.settings.identity_system.value,
+        }
+        if self.settings.identity_system is IdentitySystem.LOCAL:
+            # No browser surface exists yet; only bearer access tokens are read.
+            resolved["browser_session"] = False
+        return resolved
 
     def entry_points(self) -> dict[str, str]:
         """The ends this deployment can name."""
@@ -231,5 +271,5 @@ class MailManifestBuilder:
             permissions=self.permissions(),
             widgets=(),
             feeds=(),
-            capabilities={"directory_snapshot": False},
+            capabilities=self.capabilities(),
         )

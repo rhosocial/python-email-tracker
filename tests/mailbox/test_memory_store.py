@@ -4,6 +4,8 @@
 
 from datetime import datetime, timezone
 
+import pytest
+
 from rhosocial.email_tracker.core.mailbox.memory import (
     AsyncInMemoryMailboxStore,
     InMemoryMailboxStore,
@@ -111,6 +113,21 @@ class TestInMemoryMailboxStore:
         assert [summary.uid for summary in store.list(MailboxQuery(limit=2))] == ["1", "2"]
         assert [summary.uid for summary in store.list(MailboxQuery(offset=1, limit=1))] == ["2"]
         assert [summary.uid for summary in store.list(MailboxQuery(offset=5))] == []
+
+    def test_query_is_bounded_by_default(self) -> None:
+        assert MailboxQuery().limit == MailboxQuery.MAX_PAGE_SIZE
+
+    @pytest.mark.parametrize("limit", [0, 101])
+    def test_query_refuses_a_page_size_outside_the_cap(self, limit: int) -> None:
+        with pytest.raises(ValueError):
+            MailboxQuery(limit=limit)
+
+    def test_count_matches_ignores_the_window(self) -> None:
+        store = InMemoryMailboxStore()
+        for name in ("simple_text.eml", "encoded_words.eml", "threading.eml"):
+            store.append(EmlFixture.bytes(name))
+        assert store.count_matches(MailboxQuery(offset=1, limit=1)) == 3
+        assert store.count_matches(MailboxQuery(subject="thread")) == 1
 
     def test_query_without_match_is_empty(self) -> None:
         store = InMemoryMailboxStore()

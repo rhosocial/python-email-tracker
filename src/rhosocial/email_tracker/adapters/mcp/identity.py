@@ -21,19 +21,36 @@ from rhosocial.mcpserver import Principal, current_principal
 
 @dataclass(frozen=True, slots=True)
 class Actor:
-    """The verified caller, as the tools report it back."""
+    """The verified caller, as the tools report it back.
+
+    ``subject`` is the identity the caller acts as, and ``kind`` says which
+    sort: a person (``"user"``) or a client acting on its own (``"service"``).
+    For a service the subject is its client id -- the token's ``sub`` names
+    the service-account user that client owns, not the actor -- so a stored
+    actor string is never a service credential misread as a user.
+    """
 
     subject: str
     client_id: str
     scopes: tuple[str, ...] = ()
+    kind: str = "user"
 
     @classmethod
     def from_principal(cls, principal: Principal) -> Actor:
         """Project the library's principal onto this surface's value object."""
+        kind = getattr(principal, "kind", "user") or "user"
+        subject = principal.central_user_id
+        if kind == "service":
+            # ``effective_subject`` is the framework's projection; the client
+            # id is the fallback for a principal shape that predates it.
+            subject = (
+                getattr(principal, "effective_subject", None) or principal.client_id or subject
+            )
         return cls(
-            subject=principal.central_user_id,
+            subject=subject,
             client_id=principal.client_id,
             scopes=tuple(sorted(principal.scopes)),
+            kind=kind,
         )
 
 

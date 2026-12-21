@@ -102,10 +102,11 @@ class TestMailboxService:
         assert result.limit == 2
         assert result.has_more is True
 
-    def test_list_with_null_limit_returns_every_match(self) -> None:
+    def test_list_defaults_to_a_bounded_page(self) -> None:
         service = MailboxService(MailSamples.store(), MailSamples.reader())
-        result = service.list_messages(MailboxQueryInput(offset=2, limit=None))
+        result = service.list_messages(MailboxQueryInput(offset=2))
         assert [item.uid for item in result.items] == ["3", "4"]
+        assert result.limit == 25
         assert result.has_more is False
 
     def test_get_summary_reads_one_message(self) -> None:
@@ -227,6 +228,10 @@ class TestTypedInputs:
     def test_query_bounds_the_page_size(self, limit: int) -> None:
         with pytest.raises(ValidationError):
             MailboxQueryInput(limit=limit)
+
+    def test_query_refuses_a_null_page_size(self) -> None:
+        with pytest.raises(ValidationError):
+            MailboxQueryInput(limit=None)
 
     def test_query_refuses_a_negative_offset(self) -> None:
         with pytest.raises(ValidationError):

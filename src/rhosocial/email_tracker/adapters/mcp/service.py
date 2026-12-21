@@ -37,6 +37,7 @@ from rhosocial.email_tracker.adapters.mcp.schemas import (
 )
 from rhosocial.email_tracker.core.mailbox.store import (
     AsyncMailboxStore,
+    MailboxQuery,
     MailboxStore,
     MessageSummary,
 )
@@ -50,16 +51,16 @@ class MailboxProjector:
     def page(
         cls,
         query: MailboxQueryInput,
-        matched: Sequence[MessageSummary],
+        total: int,
         page: Sequence[MessageSummary],
     ) -> ListMessagesResult:
-        """Assemble a page result from all matches and the windowed slice."""
+        """Assemble a page result from the match count and the windowed slice."""
         return ListMessagesResult(
             items=tuple(MessageSummaryView.from_summary(item) for item in page),
-            total=len(matched),
+            total=total,
             offset=query.offset,
             limit=query.limit,
-            has_more=query.offset + len(page) < len(matched),
+            has_more=query.offset + len(page) < total,
         )
 
     @classmethod
@@ -96,9 +97,9 @@ class MailboxService:
 
     def list_messages(self, query: MailboxQueryInput) -> ListMessagesResult:
         """Filter, count and window the mailbox in one typed query."""
-        matched = self.store.list(query.matches_only())
+        total = self.store.count_matches(query.matches_only())
         page = self.store.list(query.to_mailbox_query())
-        return MailboxProjector.page(query, matched, page)
+        return MailboxProjector.page(query, total, page)
 
     def get_message_summary(self, message: MessageRef) -> MessageSummaryView:
         """Header-only view of one message."""
@@ -134,12 +135,17 @@ class MailboxService:
         """The stored summary for *uid*, or :class:`MessageNotFoundError`.
 
         The store contract has no single-summary read yet; listing parses
-        headers only, so this is cheap even when the mailbox is not.
+        headers only, so this walks the bounded pages until the UID is found.
         """
-        for summary in self.store.list():
-            if summary.uid == uid:
-                return summary
-        raise MessageNotFoundError(uid)
+        offset = 0
+        while True:
+            page = self.store.list(MailboxQuery(offset=offset))
+            for summary in page:
+                if summary.uid == uid:
+                    return summary
+            if len(page) < MailboxQuery.MAX_PAGE_SIZE:
+                raise MessageNotFoundError(uid)
+            offset += len(page)
 
 
 class AsyncMailboxService:
@@ -158,9 +164,9 @@ class AsyncMailboxService:
 
     async def list_messages(self, query: MailboxQueryInput) -> ListMessagesResult:
         """Filter, count and window the mailbox in one typed query."""
-        matched = await self.store.list(query.matches_only())
+        total = await self.store.count_matches(query.matches_only())
         page = await self.store.list(query.to_mailbox_query())
-        return MailboxProjector.page(query, matched, page)
+        return MailboxProjector.page(query, total, page)
 
     async def get_message_summary(self, message: MessageRef) -> MessageSummaryView:
         """Header-only view of one message."""
@@ -194,7 +200,12 @@ class AsyncMailboxService:
 
     async def resolve_summary(self, uid: str) -> MessageSummary:
         """The stored summary for *uid*, or :class:`MessageNotFoundError`."""
-        for summary in await self.store.list():
-            if summary.uid == uid:
-                return summary
-        raise MessageNotFoundError(uid)
+        offset = 0
+        while True:
+            page = await self.store.list(MailboxQuery(offset=offset))
+            for summary in page:
+                if summary.uid == uid:
+                    return summary
+            if len(page) < MailboxQuery.MAX_PAGE_SIZE:
+                raise MessageNotFoundError(uid)
+            offset += len(page)

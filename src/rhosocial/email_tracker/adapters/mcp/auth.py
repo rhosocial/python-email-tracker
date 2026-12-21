@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Protocol
 
 from mcp.server.auth.provider import AccessToken
 from rhosocial.mcpserver import (
@@ -34,7 +34,28 @@ from rhosocial.mcpserver import (
     resolve_for_sdk,
 )
 
-__all__ = ["StaticBearerCredentialSource"]
+__all__ = ["BearerCredentialSource", "StaticBearerCredentialSource"]
+
+
+class BearerCredentialSource(Protocol):
+    """What the MCP layers need from any identity system's verifier.
+
+    The same three methods are implemented by the static token, the local
+    access-token source and the Keycloak verifier; the server selects one at
+    assembly and nothing downstream knows which it got.
+    """
+
+    def metadata(self) -> dict[str, Any] | None:
+        """The OAuth half of the discovery document, or ``None``."""
+        ...
+
+    async def verify(self, token: str) -> Principal | None:
+        """The principal behind *token*, or ``None``."""
+        ...
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        """The SDK's view of :meth:`verify`."""
+        ...
 
 
 class StaticBearerCredentialSource:
