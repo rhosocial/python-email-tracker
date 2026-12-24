@@ -49,9 +49,8 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 
 - **ORM**: rhosocial-activerecord（**PostgreSQL 后端**——中心化部署、大体量缓存，
   不用 SQLite）
-- **MCP 基础层**: rhosocial-mcpserver（**过渡依赖**：能力未来并入框架
-  `python-agentplane`，mcpserver 冻结于最后一个 1.0 线版本；本项目先按其现状取样，
-  P0/P2 期间不追求接口前瞻）
+- **MCP 基础层**: `rhosocial-agentplane[mcp]`——MCP 传输壳、凭据源、逐工具 scope
+  与 PRM 都由框架提供；`rhosocial-mcpserver` 已弃用并吸收进框架，本项目不再依赖它。
 - **存储**: PostgreSQL（FTS 先用 pg_trgm + GIN；中文解析器 zhparser/pg_jieba 为
   部署可选项，核心不强依赖非标扩展）
 - **Python**: 3.10+

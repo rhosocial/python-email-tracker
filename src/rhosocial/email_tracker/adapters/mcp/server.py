@@ -15,7 +15,7 @@ The layers, outermost first:
 ``MailSurface`` is outermost because the manifest and the probes are
 unauthenticated by necessity: a management plane cannot present a token before
 it knows what the application is, and a load balancer has none at all.  The
-rest is the ``rhosocial.mcpserver`` assembly, which owns the ordering and
+rest is the ``rhosocial.agentplane.shell.mcp`` assembly, which owns the ordering and
 documents it in its own module.
 
 ``resolve_projection=False``: this service uses neither
@@ -31,7 +31,8 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from rhosocial.mcpserver import ServiceConfig, auth_settings, build_mcp_app
+from rhosocial.agentplane.security import ServiceConfig
+from rhosocial.agentplane.shell.mcp import auth_settings, build_mcp_app
 
 from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
 from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings

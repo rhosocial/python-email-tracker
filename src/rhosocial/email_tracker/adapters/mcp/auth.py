@@ -7,7 +7,7 @@ This is the standalone identity form: the operator configures one token (from
 the configured scopes.  It satisfies the two interfaces the MCP path needs at
 once:
 
-- ``rhosocial.mcpserver.CredentialSource`` for the library's ASGI layers
+- ``rhosocial.agentplane.security.CredentialSource`` for the library's ASGI layers
   (scope enforcement, principal resolution);
 - the MCP SDK's ``TokenVerifier`` for its own ``BearerAuthBackend``.
 
@@ -27,9 +27,9 @@ from collections.abc import Iterable
 from typing import Any
 
 from mcp.server.auth.provider import AccessToken
-from rhosocial.mcpserver import (
+from rhosocial.agentplane.errors import ConfigurationError
+from rhosocial.agentplane.security import (
     SELF_ISSUED,
-    ConfigurationError,
     Principal,
     resolve_for_sdk,
 )

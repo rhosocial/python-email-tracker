@@ -13,8 +13,10 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr, ValidationError
-from rhosocial.mcpserver import ConfigurationError, Principal
-from rhosocial.mcpserver.identity import reset_current_principal, set_current_principal
+from rhosocial.agentplane.errors import ConfigurationError
+from rhosocial.agentplane.security import Principal
+from rhosocial.agentplane.security.identity import (reset_current_principal,
+    set_current_principal)
 
 from rhosocial.email_tracker import __version__
 from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource

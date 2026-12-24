@@ -13,7 +13,7 @@ when a real client gets an inexplicable 403.
 
 from __future__ import annotations
 
-from rhosocial.mcpserver import NO_SCOPE
+from rhosocial.agentplane.security import NO_SCOPE
 
 #: The stable application id: the manifest's ``app_id`` and the prefix of
 #: every permission this service can judge.  Changing it is changing the

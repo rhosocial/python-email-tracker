@@ -9,10 +9,9 @@ is identified.  The document is unauthenticated by design, so nothing here is
 a secret -- it names the scopes a token may carry, never a credential.
 
 The model mirrors the platform contract but is declared here rather than
-imported from ``rhosocial.agentplane``: the MCP shell depends on
-``rhosocial.mcpserver``, and pulling the whole framework in for one registry
-class would make a planning-stage package a runtime requirement.  Field names
-and validation follow the published contract, and a test pins them.
+imported from ``rhosocial.agentplane.registry``: the manifest endpoint is served
+by this adapter, not by the MCP shell, so the document stays a local model.
+Field names and validation follow the published contract, and a test pins them.
 """
 
 from __future__ import annotations

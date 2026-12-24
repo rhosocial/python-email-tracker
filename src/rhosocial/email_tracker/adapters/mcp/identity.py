@@ -5,7 +5,7 @@
 No MCP tool takes an identity argument: a parameter is a value the caller
 chooses, and an authorization decision made from one is not a decision.
 :class:`BearerActorReader` is the only production reader, and it reads
-``rhosocial.mcpserver.identity.current_principal()`` -- the identity the
+``rhosocial.agentplane.security.current_principal()`` -- the identity the
 authentication middleware published for this request after verifying the
 bearer token.  :class:`FixedActorReader` exists for tests and for a
 single-identity CLI process, which has no HTTP request to authenticate.
@@ -16,7 +16,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from rhosocial.mcpserver import Principal, current_principal
+from rhosocial.agentplane.security import Principal, current_principal
 
 
 @dataclass(frozen=True, slots=True)

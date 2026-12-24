@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
-from rhosocial.mcpserver import ConfigurationError
+from rhosocial.agentplane.errors import ConfigurationError
 
 from rhosocial.email_tracker.adapters.mcp.scopes import SCOPES
 
