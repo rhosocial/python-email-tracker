@@ -133,6 +133,19 @@ Mailbox access for coding agents, over one mailbox store.
         )
 
 
+def create_asgi_app() -> Any:
+    """Zero-argument ASGI factory: read the environment, build the app.
+
+    A deployment can serve this with any ASGI server (the shared
+    `uvicorn_win.py` adds the Windows event loop and TLS); `main()` below is the
+    plain-uvicorn path.
+    """
+    return EmailTrackerServer(
+        MailServerSettings.from_env(),
+        AsyncInMemoryMailboxStore(),
+    ).asgi
+
+
 def main() -> None:
     """Process entry point: read the environment, then serve.
 
