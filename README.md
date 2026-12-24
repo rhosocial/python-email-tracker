@@ -31,10 +31,16 @@ Status: planning. See `AGENTS.md` for working rules and the design documents.
 
 ## MCP surface
 
-The mailbox MCP server runs over Streamable HTTP:
+The mailbox MCP server runs over Streamable HTTP in one of two identity modes:
 
 ```bash
+# local (default): one operator bearer token
 EMAIL_TRACKER_TOKEN=<bearer-token> rhosocial-email-tracker-mcp
+
+# agentplane: Keycloak JWTs, verified locally against the issuer's JWKS
+EMAIL_TRACKER_IDENTITY_SYSTEM=agentplane \
+EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER=https://id.example.com/realms/rhosocial \
+rhosocial-email-tracker-mcp
 ```
 
 Tools: `whoami`, `list_messages`, `get_message_summary`, `get_message_body`,
@@ -42,12 +48,18 @@ Tools: `whoami`, `list_messages`, `get_message_summary`, `get_message_body`,
 models; identity always comes from the bearer token, never from a tool
 argument.
 
-Configuration is read from `EMAIL_TRACKER_*` variables: `BIND_HOST`,
-`BIND_PORT`, `PUBLIC_URL`, `TOKEN` / `TOKEN_FILE`, `TOKEN_SCOPES`,
-`TOKEN_SUBJECT`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `LOG_LEVEL`.
+Configuration is read from `EMAIL_TRACKER_*` variables: `IDENTITY_SYSTEM`,
+`PUBLIC_URL`, `BIND_HOST`, `BIND_PORT`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`,
+`LOG_LEVEL`, and for the selected identity system either `TOKEN` / `TOKEN_FILE`
+with `TOKEN_SCOPES` / `TOKEN_SUBJECT` (`local`), or `IDENTITY_OAUTH_ISSUER`
+with `IDENTITY_OAUTH_AUDIENCE` (default `mail`), `IDENTITY_OAUTH_JWKS_URI`
+(default the issuer's `protocol/openid-connect/certs`) and `IDENTITY_RESOURCE`
+(default `<PUBLIC_URL>/mcp`) (`agentplane`).
 
 The same ASGI surface serves `/.well-known/agent-app.json` (the application
-manifest), `/livez` (zero I/O) and `/readyz` (one store round trip).
+manifest), `/.well-known/oauth-protected-resource` (the PRM document in
+`agentplane` mode, a 404 in `local` mode), `/livez` (zero I/O) and `/readyz`
+(one store round trip).
 
 ## License
 

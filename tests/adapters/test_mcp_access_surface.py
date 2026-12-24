@@ -13,14 +13,18 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr, ValidationError
+from rhosocial.agentplane import PRM_PATH
 from rhosocial.agentplane.errors import ConfigurationError
 from rhosocial.agentplane.security import Principal
-from rhosocial.agentplane.security.identity import (reset_current_principal,
-    set_current_principal)
+from rhosocial.agentplane.security.identity import reset_current_principal, set_current_principal
 
 from rhosocial.email_tracker import __version__
 from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
-from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
+from rhosocial.email_tracker.adapters.mcp.config import (
+    IdentityOAuthSettings,
+    IdentitySystem,
+    MailServerSettings,
+)
 from rhosocial.email_tracker.adapters.mcp.identity import BearerActorReader
 from rhosocial.email_tracker.adapters.mcp.manifest import (
     AppManifestDocument,
@@ -285,6 +289,27 @@ class TestServerAssembly:
             assert "user_id" not in properties
             assert "principal" not in properties
             assert "actor" not in properties
+
+    async def test_local_mode_publishes_no_protected_resource_document(self) -> None:
+        """One self-issued token has no issuer to advertise, so the path is a 404."""
+        server = EmailTrackerServer(Settings.make(), AsyncInMemoryMailboxStore())
+        response = await AsgiProbe.get(server.asgi, PRM_PATH)
+        assert response.status == 404
+        assert response.json() == {"error": "not_found"}
+
+    async def test_agentplane_mode_publishes_the_issuer(self) -> None:
+        settings = MailServerSettings(
+            identity_system=IdentitySystem.AGENTPLANE,
+            identity_oauth=IdentityOAuthSettings(issuer="https://id.example.com/realms/rhosocial"),
+            public_url="https://mail.example.com",
+        )
+        server = EmailTrackerServer(settings, AsyncInMemoryMailboxStore())
+        response = await AsgiProbe.get(server.asgi, PRM_PATH)
+        assert response.status == 200
+        document = response.json()
+        assert document["resource"] == "https://mail.example.com/mcp"
+        assert document["authorization_servers"] == ["https://id.example.com/realms/rhosocial"]
+        assert document["scopes_supported"] == list(SCOPES)
 
 
 class TestSettings:

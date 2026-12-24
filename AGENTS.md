@@ -50,10 +50,33 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 - **ORM**: rhosocial-activerecord（**PostgreSQL 后端**——中心化部署、大体量缓存，
   不用 SQLite）
 - **MCP 基础层**: `rhosocial-agentplane[mcp]`——MCP 传输壳、凭据源、逐工具 scope
-  与 PRM 都由框架提供；`rhosocial-mcpserver` 已弃用并吸收进框架，本项目不再依赖它。
+  与 PRM 都由框架提供。
 - **存储**: PostgreSQL（FTS 先用 pg_trgm + GIN；中文解析器 zhparser/pg_jieba 为
   部署可选项，核心不强依赖非标扩展）
 - **Python**: 3.10+
+
+## 部署身份模式
+
+一份部署在整个生命周期内只选一种身份系统，由 `EMAIL_TRACKER_IDENTITY_SYSTEM`
+决定；业务核心与工具集合不因此改变。
+
+| 模式 | 身份来源 | 必需的变量 |
+|---|---|---|
+| `local`（默认） | 一个 operator bearer 令牌 | `EMAIL_TRACKER_TOKEN` 或 `EMAIL_TRACKER_TOKEN_FILE` |
+| `agentplane` | Keycloak JWT，本地 JWKS 验签 | `EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER` |
+
+- 规范变量名只有上述这一套；`agentplane` 的其余坐标都有默认值：
+  `EMAIL_TRACKER_IDENTITY_OAUTH_AUDIENCE`（默认 `mail`）、
+  `EMAIL_TRACKER_IDENTITY_OAUTH_JWKS_URI`（默认
+  `<issuer>/protocol/openid-connect/certs`）、`EMAIL_TRACKER_IDENTITY_RESOURCE`
+  （默认 `<EMAIL_TRACKER_PUBLIC_URL>/mcp`）。
+- `agentplane` 模式**不读**静态令牌变量；`local` 模式**不读** OAuth 变量。
+  选中的系统决定 PRM（`/.well-known/oauth-protected-resource`）是否有内容：
+  `agentplane` 回答 200 并列出 `authorization_servers`，`local` 回答 404。
+- 验签由 agentplane 安全核完成：`AsyncJwksCache` + `JwtTokenVerifier`，只接受非对称
+  算法（`HS*` 在查密钥之前就被拒绝），请求路径不回源发行者。
+- 身份永远是令牌的属性：任何 MCP 工具 / REST 字段都不得出现 `user_id` /
+  `tenant_id` 一类参数。
 
 ## 代码规范
 

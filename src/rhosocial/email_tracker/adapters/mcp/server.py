@@ -22,20 +22,33 @@ documents it in its own module.
 ``PrincipalScopedQuery`` nor ``PrincipalOwnedMixin``, so there is no local
 principal projection to create.  The identity is still published for the tools
 to report -- it is just not persisted.
+
+The credential source is chosen once, at construction, by the deployment's
+identity system: ``local`` keeps the static bearer token, ``agentplane``
+builds a JWKS-backed verifier for the central issuer.  One object fills all
+three roles that must agree -- the SDK's ``token_verifier``, the framework's
+``verifier`` and the RFC 9728 document source -- so the token a request is
+verified with and the authorization server a client is told to visit cannot
+drift apart.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Protocol, cast
 
+from mcp.server.auth.provider import AccessToken
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from rhosocial.agentplane.security import ServiceConfig
+from rhosocial.agentplane.errors import ConfigurationError
+from rhosocial.agentplane.security import Principal, ServiceConfig
 from rhosocial.agentplane.shell.mcp import auth_settings, build_mcp_app
 
 from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
-from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
+from rhosocial.email_tracker.adapters.mcp.config import (
+    IdentityOAuthSettings,
+    MailServerSettings,
+)
 from rhosocial.email_tracker.adapters.mcp.manifest import MailManifestBuilder
 from rhosocial.email_tracker.adapters.mcp.scopes import SCOPES, TOOL_SCOPES
 from rhosocial.email_tracker.adapters.mcp.service import AsyncMailboxService
@@ -45,6 +58,23 @@ from rhosocial.email_tracker.core.mailbox.memory import AsyncInMemoryMailboxStor
 from rhosocial.email_tracker.core.mailbox.store import AsyncMailboxStore
 
 log = logging.getLogger(__name__)
+
+
+class MailCredentialSource(Protocol):
+    """The surface both identity systems produce and every layer consumes.
+
+    The framework asks for ``CredentialSource`` (``verify`` + ``metadata``)
+    and the MCP SDK asks for its own ``TokenVerifier`` (``verify_token``).  The
+    static bearer source and the JWKS-backed verifier implement both; naming
+    them together here is how one object is handed to each without a cast that
+    would hide a genuine mismatch.
+    """
+
+    def metadata(self) -> dict[str, Any] | None: ...
+
+    async def verify(self, token: str) -> Principal | None: ...
+
+    async def verify_token(self, token: str) -> AccessToken | None: ...
 
 
 class EmailTrackerServer:
@@ -73,27 +103,78 @@ Mailbox access for coding agents, over one mailbox store.
         self.store = store
         self.service = AsyncMailboxService(store)
         self.catalog = AsyncMailboxToolCatalog(self.service)
-        self.credential_source = StaticBearerCredentialSource(
-            settings.bearer_token.get_secret_value(),
-            settings.token_scopes,
-            settings.token_subject,
-        )
+        self.credential_source: MailCredentialSource = self.build_credential_source()
         self.service_config = ServiceConfig(
             scopes=SCOPES,
             tool_scopes=TOOL_SCOPES,
-            resource=settings.mcp_url,
+            resource=settings.resource_url,
             service_name=self.NAME,
         )
         self.manifest = MailManifestBuilder(settings).build()
         self.mcp_server = self.build_mcp_server()
         self.asgi = self.build_asgi_app()
 
+    def build_credential_source(self) -> MailCredentialSource:
+        """Select the one verifier this deployment authenticates with.
+
+        ``agentplane`` builds a JWKS-backed verifier for the central issuer;
+        ``local`` keeps the static bearer token.  The result is reused for the
+        SDK's ``token_verifier``, the framework's ``verifier`` and the RFC 9728
+        document, so a request can never be verified by one object and
+        described by another.
+        """
+        oauth = self.settings.oauth
+        if oauth is not None:
+            return self.build_oauth_verifier(oauth)
+        token = self.settings.bearer_token
+        if token is None:
+            # Unreachable: the settings refuse local mode without a token.  A
+            # naked attribute access here would be a crash with no explanation.
+            raise ConfigurationError(
+                "EMAIL_TRACKER_TOKEN or EMAIL_TRACKER_TOKEN_FILE is required: "
+                "the local identity system has no other credential"
+            )
+        return StaticBearerCredentialSource(
+            token.get_secret_value(),
+            self.settings.token_scopes,
+            self.settings.token_subject,
+        )
+
+    def build_oauth_verifier(self, oauth: IdentityOAuthSettings) -> MailCredentialSource:
+        """A JWKS-backed verifier for the configured issuer.
+
+        Keys are fetched and cached by the security kernel, so no request path
+        ever calls back to the issuer; only asymmetric algorithms are accepted
+        (an ``HS*`` token is refused before any key lookup).  The JOSE half of
+        agentplane is imported only when this deployment selected it.
+        """
+        from rhosocial.agentplane.security import AsyncJwksCache, JwtTokenVerifier
+
+        cache = AsyncJwksCache(oauth.keys_url)
+        verifier = JwtTokenVerifier(
+            cache,
+            issuer=oauth.issuer,
+            resource=self.settings.resource_url,
+            audience=(oauth.audience,),
+        )
+        # The security kernel exports ``JwtTokenVerifier`` lazily (through the
+        # package's ``__getattr__``), which a static checker cannot see through;
+        # the surface is asserted here instead of being inferred as ``Any``.
+        return cast(MailCredentialSource, verifier)
+
+    def build_auth_settings(self) -> Any:
+        """The SDK's auth settings: the issuer in agentplane mode, the public URL locally."""
+        oauth = self.settings.oauth
+        if oauth is not None:
+            return auth_settings(oauth.issuer, self.settings.resource_url)
+        return auth_settings(self.settings.public_url, self.settings.mcp_url)
+
     def build_mcp_server(self) -> MCPServer[Any]:
         """Construct the SDK server with authentication wired in."""
         server: MCPServer[Any] = MCPServer(
             self.NAME,
             instructions=self.INSTRUCTIONS,
-            auth=auth_settings(self.settings.public_url, self.settings.mcp_url),
+            auth=self.build_auth_settings(),
             token_verifier=self.credential_source,
         )
         self.catalog.register(server)
