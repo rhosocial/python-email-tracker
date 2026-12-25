@@ -43,6 +43,15 @@ dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.31.1",
     "psycopg[binary]>=3.1",
+    # The standalone (``local``) identity system: the account/profile/password
+    # models, the signed session cookie, the opaque token and the mountable
+    # sign-in surface are the library's.  Declared here because the adapter
+    # imports them directly; they are not a transitive accident.
+    "rhosocial-user>=1.0.0.dev1",
+    # The sign-in page's stylesheets come from the shared design system, which
+    # ``LocalLoginSurface.mount_assets`` serves from this process.
+    "rhosocial-webui",
+    "babel>=2.12",
 ]
 
 [project.scripts]
@@ -76,6 +85,10 @@ namespaces = true
 
 [tool.setuptools.package-data]
 "rhosocial.email_tracker" = ["py.typed"]
+# The shell the library's sign-in page extends stays with the adapter that
+# mounts it: an installed deployment must render the form, not 500 on a
+# missing template.
+"rhosocial.email_tracker.adapters.mcp" = ["templates/*.html"]
 
 [tool.ruff]
 line-length = 100
@@ -119,7 +132,7 @@ warn_unused_ignores = true
 # Sibling and SDK packages are installed editable from source trees that do
 # not ship a py.typed marker; their runtime is real, their typing surface is
 # not declared.
-module = ["mcp.*", "mcp_types.*"]
+module = ["mcp.*", "mcp_types.*", "rhosocial.user.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

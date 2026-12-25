@@ -51,6 +51,8 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
   不用 SQLite）
 - **MCP 基础层**: `rhosocial-agentplane[mcp]`——MCP 传输壳、凭据源、逐工具 scope
   与 PRM 都由框架提供。
+- **身份库**: `rhosocial-user`（`rhosocial.user`）——`local` 模式的账号、资料、
+  密码、签名会话、不透明令牌与可挂载登录面都来自它；`agentplane` 模式不构造它。
 - **存储**: PostgreSQL（FTS 先用 pg_trgm + GIN；中文解析器 zhparser/pg_jieba 为
   部署可选项，核心不强依赖非标扩展）
 - **Python**: 3.10+
@@ -62,10 +64,40 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 
 | 模式 | 身份来源 | 必需的变量 |
 |---|---|---|
-| `local`（默认） | 一个 operator bearer 令牌 | `RHOSOCIAL_MAIL_TOKEN` 或 `RHOSOCIAL_MAIL_TOKEN_FILE` |
+| `local`（默认） | 身份库的独立（standalone）系统：浏览器会话 cookie + 不透明访问令牌 | `RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET`（另有 cookie 名等默认值） |
 | `agentplane` | Keycloak JWT，本地 JWKS 验签 | `RHOSOCIAL_MAIL_IDENTITY_OAUTH_ISSUER` |
 
-- 规范变量名只有上述这一套；`agentplane` 的其余坐标都有默认值：
+- `local` 是 `rhosocial-user` 的独立身份系统，不是静态 operator 令牌：
+  - 账号在部署自己的身份表中（`users` / `user_infos` / `password_auths` /
+    `local_tokens` 四张表，模型与 DDL 都来自库）；登录名是 `user_infos.username`，
+    `user_infos.status` 是每次校验都重读的开关；
+  - 浏览器在**本应用自己的 origin** 上使用库的
+    `LocalLoginSurface`（`GET/POST /auth/login`、`POST /auth/logout`），会话是
+    host-only 的 HMAC 签名 cookie（`sub` / `issued_at` / `expires_at` /
+    `session_epoch`），每次请求都重读账号行；改密或停用都会 bump epoch，旧 cookie
+    立即失效；
+  - 机器调用方用部署签发的不透明令牌（SHA-256 摘要入库，过期与撤销每次重读）。
+    用 `rar-user token issue --user <id> --scope mail.messages:read` 签发；
+  - MCP 面只有一个凭据验证器：库的 `AsyncLocalTokenVerifier`（`resource` 由部署
+    给出）；`metadata()` 为 `None`，所以本地 PRM 回答 404；
+  - MCP 工具的 scope 词表不变，仍为 `mail.messages:read` / `mail.messages:write`；
+    令牌带的外来 scope 不会满足任何工具（词表是封闭的）。
+- **静态令牌已退役**：`RHOSOCIAL_MAIL_TOKEN` / `TOKEN_FILE`（旧名 `MAIL_TOKEN`）
+  在 `local` 不再作为凭据读取。理由是部署级密钥无法按账号撤销、会跨过用户目录
+  继续有效，并会让同一模式存在第二条身份路径。启动时若仍配置该值只打一条
+  warning 并忽略；迁移方式是先建用户、再 `rar-user token issue`。
+- **没有应用页面**：本服务今天没有 Web 面。挂载的是库自带的登录页；它继承的
+  base 模板只是满足该页的契约，不引入任何应用页面。会话门（session gate）每次
+  请求校验 cookie 并把结果发布出来，供将来的页面复用；页面本身尚未发明。
+- **存储限制（明确报告，不伪造）**：邮箱存储仍在内存，应用没有数据库，因此
+  **本仓库不创建身份表**。`local` 部署必须把一个 `LocalIdentityDatabase` 交给
+  `EmailTrackerServer`；没有它时装配直接拒绝启动并在消息里点名缺的身份库，而不是
+  造一个进程内令牌表。四张表的命名查询计划以 `LocalIdentitySchema` 暴露（部署给了
+  schema 时表名与外键一并限定），等邮箱存储层落地时由它执行；测试用同一批计划建在
+  一次性 SQLite 上。邮箱存储落地前，`local` 无法在本仓库内启动。
+- 规范变量名：`local` 为 `RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET`、`..._COOKIE`、
+  `..._SECURE`、`..._TTL_SECONDS`、`RHOSOCIAL_MAIL_IDENTITY_CSRF_COOKIE`、
+  `RHOSOCIAL_MAIL_IDENTITY_LOCALE_COOKIE`；`agentplane` 的其余坐标都有默认值：
   `RHOSOCIAL_MAIL_IDENTITY_OAUTH_AUDIENCE`（默认 `mail`）、
   `RHOSOCIAL_MAIL_IDENTITY_OAUTH_JWKS_URI`（默认
   `<issuer>/protocol/openid-connect/certs`）、`RHOSOCIAL_MAIL_IDENTITY_RESOURCE`
@@ -73,11 +105,12 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 - 变量名统一为 `<BRAND>_MAIL_<FIELD>`：`<BRAND>` 取自 `APP_BRAND`（默认
   `RHOSOCIAL`，设成 `ACME` 即得 `ACME_MAIL_*`）。无品牌前缀的旧名
   （`EMAIL_TRACKER_<FIELD>`）在本次发布仍作为别名接受，下个版本移除。
-- `agentplane` 模式**不读**静态令牌变量；`local` 模式**不读** OAuth 变量。
-  选中的系统决定 PRM（`/.well-known/oauth-protected-resource`）是否有内容：
+- 两套坐标互不越界：`local` 模式**不读**任何 OAuth 变量与已退役的静态令牌（后者
+  只为告警读一次），`agentplane` 模式**不读**任何本地身份变量，也绝不构造本地
+  验证器。选中的系统决定 PRM（`/.well-known/oauth-protected-resource`）是否有内容：
   `agentplane` 回答 200 并列出 `authorization_servers`，`local` 回答 404。
-- 验签由 agentplane 安全核完成：`AsyncJwksCache` + `JwtTokenVerifier`，只接受非对称
-  算法（`HS*` 在查密钥之前就被拒绝），请求路径不回源发行者。
+- `agentplane` 验签由 agentplane 安全核完成：`AsyncJwksCache` + `JwtTokenVerifier`，
+  只接受非对称算法（`HS*` 在查密钥之前就被拒绝），请求路径不回源发行者。
 - 身份永远是令牌的属性：任何 MCP 工具 / REST 字段都不得出现 `user_id` /
   `tenant_id` 一类参数。
 

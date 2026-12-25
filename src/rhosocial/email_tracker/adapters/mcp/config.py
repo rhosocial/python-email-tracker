@@ -15,12 +15,17 @@ One deployment selects exactly one identity system for its whole lifetime,
 through ``<BRAND>_MAIL_IDENTITY_SYSTEM``:
 
 ``local``
-    One operator bearer token (``<BRAND>_MAIL_TOKEN`` or a file).  This is
-    the default and needs no central issuer.
+    The standalone system: accounts live in this deployment's identity
+    database, browsers sign in at ``/auth/login`` with a username and a
+    password, and machine callers present an opaque token this deployment
+    issued (``rar-user token issue``).  It needs no central issuer, and it no
+    longer reads a static operator token: a deployment-wide secret cannot be
+    revoked per account, which is exactly what the standalone system exists to
+    provide.
 
 ``agentplane``
     Keycloak JWTs, verified locally against the issuer's cached JWKS.  The
-    issuer is required and the static token is not read at all.
+    issuer is required and the local identity coordinates are not read at all.
 
 A process that could reach both would let a request pick its identity
 system, so the selector is validated once, here, and neither branch reads the
@@ -37,7 +42,7 @@ import os
 import re
 from collections.abc import Mapping
 from enum import Enum
-from pathlib import Path
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -50,7 +55,7 @@ from pydantic import (
 )
 from rhosocial.agentplane.errors import ConfigurationError
 
-from rhosocial.email_tracker.adapters.mcp.scopes import APP_ID, SCOPES
+from rhosocial.email_tracker.adapters.mcp.scopes import APP_ID
 
 log = logging.getLogger(__name__)
 
@@ -144,29 +149,27 @@ class EnvironmentTable:
         raw = self.text(name, "") or ""
         return tuple(item for item in re.split(r"[\s,]+", raw) if item)
 
-    def token(self) -> SecretStr:
-        """The bearer credential: a file first, then the inline variable.
+    def secret(self, name: str) -> SecretStr | None:
+        """A secret value, or ``None`` when the key is unset or blank.
 
-        The file wins because it can be permission-restricted, while an
-        exported variable is readable by anything that can read the process
-        environment.
+        The value is wrapped here, not at every call site: ``repr`` of the
+        settings then never shows it, and a blank key is "unset" rather than a
+        credential nobody can type.
         """
-        variable, path = self.lookup("TOKEN_FILE")
-        if path:
-            resolved = Path(path).expanduser()
-            if not resolved.exists():
-                raise ConfigurationError(f"{variable} points at a missing file: {resolved}")
-            token = resolved.read_text(encoding="utf-8").strip()
-            if not token:
-                raise ConfigurationError(f"{variable} is empty: {resolved}")
-            return SecretStr(token)
-        variable, inline = self.lookup("TOKEN")
-        if not inline:
-            raise ConfigurationError(
-                f"{self.key('TOKEN')} or {self.key('TOKEN_FILE')} is required: "
-                "the MCP surface refuses to start without a bearer credential"
-            )
-        return SecretStr(inline)
+        _variable, value = self.lookup(name)
+        return SecretStr(value) if value else None
+
+    def boolean(self, name: str, default: bool) -> bool:
+        """A boolean value; anything but a known spelling is a configuration error."""
+        variable, value = self.lookup(name)
+        if value is None:
+            return default
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off"}:
+            return False
+        raise ConfigurationError(f"{variable} must be a boolean: {value!r}")
 
     def log_level(self) -> str:
         """A logging level name, uppercased; unknown names fall back to WARNING."""
@@ -268,9 +271,18 @@ class IdentityOAuthSettings(BaseModel):
 
 
 class MailServerSettings(BaseModel):
-    """Everything the MCP surface needs to bind and authenticate."""
+    """Everything the MCP surface needs to bind, authenticate and sign in."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    DEFAULT_SESSION_COOKIE: ClassVar[str] = "RHOSOCIAL_SESSION"
+    """The session cookie's default name; every surface of one site agrees on it."""
+    DEFAULT_CSRF_COOKIE: ClassVar[str] = "RHOSOCIAL_CSRF"
+    """The double-submit CSRF cookie's default name."""
+    DEFAULT_LOCALE_COOKIE: ClassVar[str] = "RHOSOCIAL_LOCALE"
+    """Where the reader's language choice is remembered."""
+    DEFAULT_SESSION_TTL_SECONDS: ClassVar[int] = 28800
+    """Eight hours: one working day, then the cookie must be renewed."""
 
     identity_system: IdentitySystem = IdentitySystem.LOCAL
     identity_oauth: IdentityOAuthSettings | None = None
@@ -279,9 +291,13 @@ class MailServerSettings(BaseModel):
     public_url: str = "http://127.0.0.1:8000"
     allowed_hosts: tuple[str, ...] = ()
     allowed_origins: tuple[str, ...] = ()
-    bearer_token: SecretStr | None = None
-    token_subject: str = "operator"
-    token_scopes: tuple[str, ...] = SCOPES
+    # -- the standalone identity system (local mode only) -----------------
+    identity_session_secret: SecretStr | None = None
+    identity_session_cookie: str = DEFAULT_SESSION_COOKIE
+    identity_session_secure: bool = False
+    identity_session_ttl_seconds: int = Field(default=DEFAULT_SESSION_TTL_SECONDS, ge=60)
+    identity_csrf_cookie: str = DEFAULT_CSRF_COOKIE
+    identity_locale_cookie: str = DEFAULT_LOCALE_COOKIE
     log_level: str = "WARNING"
 
     @field_validator("public_url")
@@ -294,14 +310,22 @@ class MailServerSettings(BaseModel):
             raise ValueError(f"public_url must be an absolute http(s) URL: {value!r}")
         return text
 
-    @field_validator("bearer_token")
+    @field_validator("identity_session_secret")
     @classmethod
-    def check_bearer_token(cls, value: SecretStr | None) -> SecretStr | None:
-        """A blank token is not a credential; refuse it before anything compares it."""
+    def check_session_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        """A blank secret cannot sign anything; refuse it before it is used."""
         if value is None:
             return None
         if not value.get_secret_value().strip():
-            raise ValueError("bearer_token must not be blank when it is set")
+            raise ValueError("identity_session_secret must not be blank when it is set")
+        return value
+
+    @field_validator("identity_session_cookie", "identity_csrf_cookie", "identity_locale_cookie")
+    @classmethod
+    def check_cookie_name(cls, value: str) -> str:
+        """Cookie names are HTTP tokens; a separator or a space is not one."""
+        if not value.strip() or any(character in value for character in " ;,=\t"):
+            raise ValueError(f"not a cookie name: {value!r}")
         return value
 
     @model_validator(mode="after")
@@ -309,9 +333,11 @@ class MailServerSettings(BaseModel):
         """Validate exactly the selected identity system's coordinates.
 
         ``agentplane`` requires the issuer and never requires (or reads) the
-        static token.  ``local`` requires the token, exactly as before the
-        selector existed.  The resource identifier defaults to the public MCP
-        URL, so it always names this deployment's own end.
+        local coordinates.  ``local`` requires the cookie signing secret: the
+        login surface cannot sign a session without it, and there is no
+        default, because a compiled-in signing key would let any deployment's
+        cookie verify against another.  The resource identifier defaults to
+        the public MCP URL, so it always names this deployment's own end.
         """
         oauth = self.identity_oauth
         if self.identity_system is IdentitySystem.AGENTPLANE:
@@ -320,10 +346,10 @@ class MailServerSettings(BaseModel):
                     "IDENTITY_OAUTH_ISSUER is required when IDENTITY_SYSTEM=agentplane"
                 )
             return self
-        if self.bearer_token is None:
+        if self.identity_session_secret is None:
             raise ValueError(
-                "a bearer token (TOKEN or TOKEN_FILE) is required: the MCP surface "
-                "refuses to start without a bearer credential"
+                "IDENTITY_SESSION_SECRET is required when IDENTITY_SYSTEM=local: the "
+                "standalone sign-in has no other key to sign its session cookie with"
             )
         return self
 
@@ -335,15 +361,6 @@ class MailServerSettings(BaseModel):
         if text not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError(f"not a logging level: {value!r}")
         return text
-
-    @field_validator("token_scopes")
-    @classmethod
-    def check_token_scopes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        """Reject scopes outside the closed vocabulary -- they are typos."""
-        unknown = sorted(set(value) - set(SCOPES))
-        if unknown:
-            raise ValueError(f"unknown scope(s): {unknown}; declared: {list(SCOPES)}")
-        return tuple(dict.fromkeys(value))
 
     @property
     def mcp_url(self) -> str:
@@ -408,35 +425,100 @@ class MailServerSettings(BaseModel):
         The brand comes from ``APP_BRAND`` inside *environ* (default
         ``RHOSOCIAL``), so an ``ACME`` deployment is configured with
         ``ACME_MAIL_*`` names; the pre-brand ``EMAIL_TRACKER_*`` names are
-        still read for one release.  The static token is read **only** in
-        ``local`` mode; under ``agentplane`` the branch returns ``None``
-        without touching the variable, which is what makes the token genuinely
-        optional rather than "required but ignored".
+        still read for one release.  Each system reads only its own block: in
+        ``local`` the OAuth coordinates are not touched, and in ``agentplane``
+        the session secret is not touched.  The retired static-token names are
+        read in ``local`` **only to warn** -- see
+        :meth:`warn_about_retired_static_token`.
         """
         env = EnvironmentTable(environ if environ is not None else os.environ)
         identity_system = IdentitySystem.parse(env.text("IDENTITY_SYSTEM", "local") or "local")
         is_agentplane = identity_system is IdentitySystem.AGENTPLANE
         public_url = env.text("PUBLIC_URL", "http://127.0.0.1:8000") or "http://127.0.0.1:8000"
-        issuer = env.text("IDENTITY_OAUTH_ISSUER", "") or ""
+        if not is_agentplane:
+            cls.warn_about_retired_static_token(env)
         return cls(
             identity_system=identity_system,
-            identity_oauth=(
-                IdentityOAuthSettings(
-                    issuer=issuer,
-                    audience=env.text("IDENTITY_OAUTH_AUDIENCE", APP_ID) or APP_ID,
-                    jwks_uri=env.text("IDENTITY_OAUTH_JWKS_URI", "") or "",
-                    resource=env.text("IDENTITY_RESOURCE", "") or "",
-                )
-                if is_agentplane and issuer.strip()
-                else None
-            ),
+            identity_oauth=cls.read_oauth(env) if is_agentplane else None,
             bind_host=env.text("BIND_HOST", "127.0.0.1") or "127.0.0.1",
             bind_port=env.integer("BIND_PORT", 8000),
             public_url=public_url,
             allowed_hosts=env.csv("ALLOWED_HOSTS"),
             allowed_origins=env.csv("ALLOWED_ORIGINS"),
-            bearer_token=None if is_agentplane else env.token(),
-            token_subject=env.text("TOKEN_SUBJECT", "operator") or "operator",
-            token_scopes=env.words("TOKEN_SCOPES") or SCOPES,
+            identity_session_secret=(
+                None if is_agentplane else env.secret("IDENTITY_SESSION_SECRET")
+            ),
+            identity_session_cookie=(
+                cls.DEFAULT_SESSION_COOKIE
+                if is_agentplane
+                else (
+                    env.text("IDENTITY_SESSION_COOKIE", cls.DEFAULT_SESSION_COOKIE)
+                    or cls.DEFAULT_SESSION_COOKIE
+                )
+            ),
+            identity_session_secure=(
+                False
+                if is_agentplane
+                else env.boolean("IDENTITY_SESSION_SECURE", urlsplit(public_url).scheme == "https")
+            ),
+            identity_session_ttl_seconds=(
+                cls.DEFAULT_SESSION_TTL_SECONDS
+                if is_agentplane
+                else env.integer("IDENTITY_SESSION_TTL_SECONDS", cls.DEFAULT_SESSION_TTL_SECONDS)
+            ),
+            identity_csrf_cookie=(
+                cls.DEFAULT_CSRF_COOKIE
+                if is_agentplane
+                else (
+                    env.text("IDENTITY_CSRF_COOKIE", cls.DEFAULT_CSRF_COOKIE)
+                    or cls.DEFAULT_CSRF_COOKIE
+                )
+            ),
+            identity_locale_cookie=(
+                cls.DEFAULT_LOCALE_COOKIE
+                if is_agentplane
+                else (
+                    env.text("IDENTITY_LOCALE_COOKIE", cls.DEFAULT_LOCALE_COOKIE)
+                    or cls.DEFAULT_LOCALE_COOKIE
+                )
+            ),
             log_level=env.log_level(),
         )
+
+    @classmethod
+    def read_oauth(cls, env: EnvironmentTable) -> IdentityOAuthSettings | None:
+        """The issuer coordinates, or ``None`` when no issuer is named.
+
+        Called only in ``agentplane`` mode, so ``local`` never reads an OAuth
+        variable; a deployment that names no issuer fails the model validator
+        rather than starting with a half-configured block.
+        """
+        issuer = env.text("IDENTITY_OAUTH_ISSUER", "") or ""
+        if not issuer.strip():
+            return None
+        return IdentityOAuthSettings(
+            issuer=issuer,
+            audience=env.text("IDENTITY_OAUTH_AUDIENCE", APP_ID) or APP_ID,
+            jwks_uri=env.text("IDENTITY_OAUTH_JWKS_URI", "") or "",
+            resource=env.text("IDENTITY_RESOURCE", "") or "",
+        )
+
+    @classmethod
+    def warn_about_retired_static_token(cls, env: EnvironmentTable) -> None:
+        """Report a leftover static token, which ``local`` no longer authenticates.
+
+        The value is read and dropped, never wrapped: the operator must see a
+        warning rather than a credential the server silently stopped honouring.
+        ``agentplane`` never calls this, so that branch still reads no static
+        token at all.
+        """
+        for name in ("TOKEN_FILE", "TOKEN"):
+            variable, value = env.lookup(name)
+            if value:
+                log.warning(
+                    "%s is retired: local mode authenticates with opaque tokens issued by "
+                    "the identity database; migrate with "
+                    "`rar-user token issue --user <id> --scope <scope>` and unset it",
+                    variable,
+                )
+                return

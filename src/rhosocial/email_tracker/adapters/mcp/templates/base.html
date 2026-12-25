@@ -1,0 +1,28 @@
+<!doctype html>
+{# src/rhosocial/email_tracker/adapters/mcp/templates/base.html #}
+{#
+  The shell the library's sign-in page extends.
+
+  This application has no Web surface of its own yet: there are no application
+  pages, no navigation and no language switcher here.  The library guarantees
+  that its ``login.html`` extends a host base template, so this file exists
+  only to satisfy that contract -- it supplies the document, the shared design
+  system's stylesheets and the ``content`` block the form fills.  When the
+  application's own pages land, they extend this same shell instead of
+  introducing a second one.
+#}
+<html lang="{{ locale }}" dir="{{ direction }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="/static/webui/tokens.css">
+    <link rel="stylesheet" href="/static/webui/base.css">
+  </head>
+  <body>
+    <main class="stack">
+      <h1>{{ title }}</h1>
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>

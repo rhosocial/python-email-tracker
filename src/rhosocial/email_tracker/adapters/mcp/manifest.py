@@ -196,7 +196,12 @@ class MailManifestBuilder:
         )
 
     def identity(self) -> IdentityView:
-        """The standalone binding: one operator token carrying the vocabulary."""
+        """How a caller's token is bound: the vocabulary this service judges.
+
+        Which credential *is* accepted belongs to the selected identity system
+        (an opaque local token or a Keycloak JWT); the manifest states the
+        permission vocabulary and the logical audience, never a credential.
+        """
         return IdentityView(
             binding=self.BINDING,
             audience=APP_ID,

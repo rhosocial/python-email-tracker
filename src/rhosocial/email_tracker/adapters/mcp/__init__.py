@@ -9,7 +9,8 @@ Layout:
 - ``tools``: registration of the tool catalog on an ``MCPServer``;
 - ``identity``: the caller, read from the verified bearer token;
 - ``scopes``: the ``mail.*`` permission vocabulary and tool map;
-- ``auth``: static bearer-token verification;
+- ``local_identity``: the standalone identity system (login surface, opaque
+  tokens, session gate);
 - ``config``: environment-driven settings;
 - ``manifest``: the ``/.well-known/agent-app.json`` document;
 - ``surface``: the ASGI wrapper serving the manifest and health probes;

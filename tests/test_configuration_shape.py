@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any
 
 from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
-from rhosocial.email_tracker.adapters.mcp.scopes import SCOPES
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -147,10 +146,10 @@ class Module:
             positional = list(arguments.posonlyargs) + list(arguments.args)
             defaults = [None] * (len(positional) - len(arguments.defaults))
             defaults += list(arguments.defaults)
-            for parameter, default in zip(positional, defaults):
+            for parameter, default in zip(positional, defaults, strict=True):
                 if self._carries_a_value(default) and self._is_deployment_value(parameter.arg):
                     found.append((parameter.arg, parameter.lineno))
-            for parameter, default in zip(arguments.kwonlyargs, arguments.kw_defaults):
+            for parameter, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True):
                 if self._carries_a_value(default) and self._is_deployment_value(parameter.arg):
                     found.append((parameter.arg, parameter.lineno))
         return found
@@ -279,6 +278,7 @@ class TestBrandedSettings:
 
     ISSUER = "https://id.example.com/realms/acme"
     PUBLIC_URL = "https://mail.acme.example"
+    SECRET = "branded-session-secret"
 
     def test_app_brand_renames_the_identity_block(self) -> None:
         settings = MailServerSettings.from_env(
@@ -296,30 +296,34 @@ class TestBrandedSettings:
         assert settings.public_url == self.PUBLIC_URL
         assert settings.resource_url == f"{self.PUBLIC_URL}/mcp"
 
-    def test_the_branded_names_cover_every_key(self, tmp_path: Any) -> None:
-        token_file = tmp_path / "token"
-        token_file.write_text("branded-token\n", encoding="utf-8")
+    def test_the_branded_names_cover_every_key(self) -> None:
         settings = MailServerSettings.from_env(
             {
                 "APP_BRAND": "ACME",
-                "ACME_MAIL_TOKEN_FILE": str(token_file),
+                "ACME_MAIL_IDENTITY_SESSION_SECRET": self.SECRET,
+                "ACME_MAIL_IDENTITY_SESSION_COOKIE": "ACME_SESSION",
+                "ACME_MAIL_IDENTITY_SESSION_SECURE": "true",
+                "ACME_MAIL_IDENTITY_SESSION_TTL_SECONDS": "3600",
+                "ACME_MAIL_IDENTITY_CSRF_COOKIE": "ACME_CSRF",
+                "ACME_MAIL_IDENTITY_LOCALE_COOKIE": "ACME_LOCALE",
                 "ACME_MAIL_BIND_HOST": "0.0.0.0",
                 "ACME_MAIL_BIND_PORT": "9443",
                 "ACME_MAIL_PUBLIC_URL": self.PUBLIC_URL,
                 "ACME_MAIL_ALLOWED_HOSTS": "mail.acme.example:*",
                 "ACME_MAIL_ALLOWED_ORIGINS": self.PUBLIC_URL,
-                "ACME_MAIL_TOKEN_SUBJECT": "acme-operator",
-                "ACME_MAIL_TOKEN_SCOPES": "mail.messages:read",
                 "ACME_MAIL_LOG_LEVEL": "DEBUG",
             }
         )
 
         assert settings.bind_host == "0.0.0.0"
         assert settings.bind_port == 9443
-        assert settings.bearer_token is not None
-        assert settings.bearer_token.get_secret_value() == "branded-token"
-        assert settings.token_subject == "acme-operator"
-        assert settings.token_scopes == ("mail.messages:read",)
+        assert settings.identity_session_secret is not None
+        assert settings.identity_session_secret.get_secret_value() == self.SECRET
+        assert settings.identity_session_cookie == "ACME_SESSION"
+        assert settings.identity_session_secure is True
+        assert settings.identity_session_ttl_seconds == 3600
+        assert settings.identity_csrf_cookie == "ACME_CSRF"
+        assert settings.identity_locale_cookie == "ACME_LOCALE"
         assert settings.effective_allowed_hosts() == ["mail.acme.example:*"]
         assert settings.effective_allowed_origins() == [self.PUBLIC_URL]
         assert settings.log_level == "DEBUG"
@@ -343,36 +347,53 @@ class TestBrandedSettings:
         settings = MailServerSettings.from_env(
             {
                 "APP_BRAND": "ACME",
-                "EMAIL_TRACKER_TOKEN": "old-name-token",
+                "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": "old-name-secret",
                 "ACME_MAIL_PUBLIC_URL": self.PUBLIC_URL,
             }
         )
 
-        assert settings.bearer_token is not None
-        assert settings.bearer_token.get_secret_value() == "old-name-token"
+        assert settings.identity_session_secret is not None
+        assert settings.identity_session_secret.get_secret_value() == "old-name-secret"
         assert settings.public_url == self.PUBLIC_URL
 
     def test_the_branded_name_wins_over_the_alias(self) -> None:
         settings = MailServerSettings.from_env(
             {
                 "APP_BRAND": "ACME",
-                "ACME_MAIL_TOKEN": "branded-token",
-                "EMAIL_TRACKER_TOKEN": "old-name-token",
+                "ACME_MAIL_IDENTITY_SESSION_SECRET": self.SECRET,
+                "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": "old-name-secret",
                 "ACME_MAIL_BIND_PORT": "9443",
                 "EMAIL_TRACKER_BIND_PORT": "8000",
             }
         )
 
-        assert settings.bearer_token is not None
-        assert settings.bearer_token.get_secret_value() == "branded-token"
+        assert settings.identity_session_secret is not None
+        assert settings.identity_session_secret.get_secret_value() == self.SECRET
         assert settings.bind_port == 9443
+
+    def test_the_retired_static_token_is_ignored_and_reported(self, caplog: Any) -> None:
+        """`local` dropped ``TOKEN``/``TOKEN_FILE``; a leftover value is reported, not used."""
+        settings = MailServerSettings.from_env(
+            {
+                "EMAIL_TRACKER_TOKEN": "retired-operator-token",
+                "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": self.SECRET,
+            }
+        )
+
+        assert not hasattr(settings, "bearer_token")
+        assert settings.identity_session_secret is not None
+        assert "EMAIL_TRACKER_TOKEN" in caplog.text
+        assert "retired" in caplog.text
 
     def test_the_defaults_are_unchanged(self) -> None:
         """Unset brand and `RHOSOCIAL` are the same deployment, defaults included."""
         blocks = (
-            {"EMAIL_TRACKER_TOKEN": "token"},
-            {"APP_BRAND": "RHOSOCIAL", "EMAIL_TRACKER_TOKEN": "token"},
-            {"APP_BRAND": "RHOSOCIAL", "RHOSOCIAL_MAIL_TOKEN": "token"},
+            {"EMAIL_TRACKER_IDENTITY_SESSION_SECRET": self.SECRET},
+            {"APP_BRAND": "RHOSOCIAL", "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": self.SECRET},
+            {
+                "APP_BRAND": "RHOSOCIAL",
+                "RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET": self.SECRET,
+            },
         )
         for block in blocks:
             settings = MailServerSettings.from_env(block)
@@ -381,8 +402,11 @@ class TestBrandedSettings:
             assert settings.bind_host == "127.0.0.1"
             assert settings.bind_port == 8000
             assert settings.public_url == "http://127.0.0.1:8000"
-            assert settings.token_subject == "operator"
-            assert settings.token_scopes == SCOPES
+            assert settings.identity_session_cookie == "RHOSOCIAL_SESSION"
+            assert settings.identity_session_secure is False
+            assert settings.identity_session_ttl_seconds == 28800
+            assert settings.identity_csrf_cookie == "RHOSOCIAL_CSRF"
+            assert settings.identity_locale_cookie == "RHOSOCIAL_LOCALE"
             assert settings.log_level == "WARNING"
             assert settings.allowed_hosts == ()
             assert settings.allowed_origins == ()

@@ -14,7 +14,10 @@ Three unauthenticated routes have to exist outside the MCP protocol itself:
 Keeping the two probes different is the point: a process that is alive but
 cannot reach its mailbox must not be restarted, and one that is dead must not
 be kept in rotation.  Everything else is delegated to the wrapped application
-untouched.
+untouched: in ``local`` identity mode that application is the composed
+sign-in/asset/identity-scope/session-gate stack in front of the MCP endpoint
+(see :mod:`rhosocial.email_tracker.adapters.mcp.local_identity`), and in
+``agentplane`` mode it is the MCP endpoint alone.
 """
 
 from __future__ import annotations

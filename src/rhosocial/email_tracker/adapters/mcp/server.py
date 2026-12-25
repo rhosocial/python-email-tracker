@@ -24,12 +24,24 @@ principal projection to create.  The identity is still published for the tools
 to report -- it is just not persisted.
 
 The credential source is chosen once, at construction, by the deployment's
-identity system: ``local`` keeps the static bearer token, ``agentplane``
-builds a JWKS-backed verifier for the central issuer.  One object fills all
-three roles that must agree -- the SDK's ``token_verifier``, the framework's
+identity system.  ``local`` uses the identity library's opaque-token verifier
+over the deployment's identity tables (one object serves the SDK's
+``token_verifier`` and the framework's ``verifier``), mounts the library's
+sign-in surface at ``/auth/login`` and answers the RFC 9728 document with 404:
+it issues its own credentials, so there is no authorization server to
+discover.  ``agentplane`` builds a JWKS-backed verifier for the central
+issuer and constructs none of the local machinery.  One object fills all three
+roles that must agree -- the SDK's ``token_verifier``, the framework's
 ``verifier`` and the RFC 9728 document source -- so the token a request is
 verified with and the authorization server a client is told to visit cannot
 drift apart.
+
+The application keeps no database of its own yet (the mailbox store is in
+memory), so a ``local`` deployment must hand over the identity connection
+(:class:`~rhosocial.email_tracker.adapters.mcp.local_identity.LocalIdentityDatabase`).
+Without one the assembly refuses to start instead of growing an in-process
+token table that would look like persistence and lose every credential on
+restart.
 """
 
 from __future__ import annotations
@@ -44,10 +56,17 @@ from rhosocial.agentplane.errors import ConfigurationError
 from rhosocial.agentplane.security import Principal, ServiceConfig
 from rhosocial.agentplane.shell.mcp import auth_settings, build_mcp_app
 
-from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
 from rhosocial.email_tracker.adapters.mcp.config import (
     IdentityOAuthSettings,
+    IdentitySystem,
     MailServerSettings,
+)
+from rhosocial.email_tracker.adapters.mcp.local_identity import (
+    LocalIdentity,
+    LocalIdentityDatabase,
+    LocalIdentityScope,
+    LocalIdentitySessionGate,
+    PathBranch,
 )
 from rhosocial.email_tracker.adapters.mcp.manifest import MailManifestBuilder
 from rhosocial.email_tracker.adapters.mcp.scopes import SCOPES, TOOL_SCOPES
@@ -98,11 +117,17 @@ Mailbox access for coding agents, over one mailbox store.
   delete_message removes one UID and reports whether it existed.
 """
 
-    def __init__(self, settings: MailServerSettings, store: AsyncMailboxStore) -> None:
+    def __init__(
+        self,
+        settings: MailServerSettings,
+        store: AsyncMailboxStore,
+        identity_database: LocalIdentityDatabase | None = None,
+    ) -> None:
         self.settings = settings
         self.store = store
         self.service = AsyncMailboxService(store)
         self.catalog = AsyncMailboxToolCatalog(self.service)
+        self.identity = self.build_identity(identity_database)
         self.credential_source: MailCredentialSource = self.build_credential_source()
         self.service_config = ServiceConfig(
             scopes=SCOPES,
@@ -114,31 +139,49 @@ Mailbox access for coding agents, over one mailbox store.
         self.mcp_server = self.build_mcp_server()
         self.asgi = self.build_asgi_app()
 
+    def build_identity(self, database: LocalIdentityDatabase | None) -> LocalIdentity | None:
+        """Build the standalone identity system, or refuse the contradiction.
+
+        ``agentplane`` never constructs it: a deployment that could reach both
+        would let a request pick its identity system.  ``local`` needs the
+        identity connection, because its accounts, sessions and tokens live in
+        the deployment's own tables; this application has no mailbox database
+        yet, so the caller supplies one or the assembly stops with a message
+        that names what is missing.
+        """
+        if self.settings.identity_system is IdentitySystem.AGENTPLANE:
+            if database is not None:
+                raise ConfigurationError(
+                    "IDENTITY_SYSTEM=agentplane does not use a local identity database; "
+                    "one deployment selects exactly one identity system"
+                )
+            return None
+        if database is None:
+            raise ConfigurationError(
+                "IDENTITY_SYSTEM=local needs the deployment's identity database "
+                "(users, user_infos, password_auths, local_tokens): this build has no "
+                "mailbox storage layer to supply one. Construct EmailTrackerServer with "
+                "a LocalIdentityDatabase, or deploy with IDENTITY_SYSTEM=agentplane"
+            )
+        return LocalIdentity(self.settings, database)
+
     def build_credential_source(self) -> MailCredentialSource:
         """Select the one verifier this deployment authenticates with.
 
         ``agentplane`` builds a JWKS-backed verifier for the central issuer;
-        ``local`` keeps the static bearer token.  The result is reused for the
-        SDK's ``token_verifier``, the framework's ``verifier`` and the RFC 9728
-        document, so a request can never be verified by one object and
-        described by another.
+        ``local`` uses the library's opaque-token verifier over the identity
+        tables.  The result is reused for the SDK's ``token_verifier``, the
+        framework's ``verifier`` and the RFC 9728 document, so a request can
+        never be verified by one object and described by another.
         """
         oauth = self.settings.oauth
         if oauth is not None:
             return self.build_oauth_verifier(oauth)
-        token = self.settings.bearer_token
-        if token is None:
-            # Unreachable: the settings refuse local mode without a token.  A
-            # naked attribute access here would be a crash with no explanation.
-            raise ConfigurationError(
-                "a bearer token (TOKEN or TOKEN_FILE) is required: "
-                "the local identity system has no other credential"
-            )
-        return StaticBearerCredentialSource(
-            token.get_secret_value(),
-            self.settings.token_scopes,
-            self.settings.token_subject,
-        )
+        identity = self.identity
+        if identity is None:
+            # Unreachable: build_identity refuses local mode without a database.
+            raise ConfigurationError("the local identity system is not assembled")
+        return cast(MailCredentialSource, identity.token_verifier)
 
     def build_oauth_verifier(self, oauth: IdentityOAuthSettings) -> MailCredentialSource:
         """A JWKS-backed verifier for the configured issuer.
@@ -194,7 +237,34 @@ Mailbox access for coding agents, over one mailbox store.
             ),
             host=self.settings.bind_host,
         )
-        return MailSurface(inner, self.manifest, self.store)
+        if self.identity is None:
+            return MailSurface(inner, self.manifest, self.store)
+        return MailSurface(self.build_identity_routes(inner), self.manifest, self.store)
+
+    def build_identity_routes(self, inner: Any) -> Any:
+        """Serve the sign-in form and its assets beside the MCP endpoint.
+
+        Three ASGI objects, in order of what they add:
+
+        * :class:`PathBranch` sends ``/static/webui`` to the sign-in app without
+          a database connection (stylesheets need none);
+        * :class:`LocalIdentityScope` opens one pooled identity connection
+          around every remaining request, so the seams, the session verifier and
+          the token verifier all read through one connection;
+        * :class:`LocalIdentitySessionGate` verifies the signed cookie once per
+          request and publishes it for the pages that will exist later -- there
+          are no application pages today, and none are invented here.
+
+        ``/auth/login`` and ``/auth/logout`` are the library's routes; everything
+        else falls through to the MCP app untouched.
+        """
+        identity = self.identity
+        if identity is None:  # defensive: only local mode reaches this method
+            return inner
+        auth = PathBranch({identity.AUTH_PREFIX: identity.app}, inner)
+        gated = LocalIdentitySessionGate(auth, identity)
+        scoped = LocalIdentityScope(gated, identity.database)
+        return PathBranch({identity.ASSET_PREFIX: identity.app}, scoped)
 
     def run(self) -> None:
         """Serve the assembled application with uvicorn."""
@@ -214,16 +284,20 @@ Mailbox access for coding agents, over one mailbox store.
         )
 
 
-def create_asgi_app() -> Any:
-    """Zero-argument ASGI factory: read the environment, build the app.
+def create_asgi_app(identity_database: LocalIdentityDatabase | None = None) -> Any:
+    """ASGI factory: read the environment, build the app.
 
     A deployment can serve this with any ASGI server (the shared
     `uvicorn_win.py` adds the Windows event loop and TLS); `main()` below is the
-    plain-uvicorn path.
+    plain-uvicorn path.  *identity_database* is how a ``local`` deployment
+    supplies its identity connection; without one a ``local`` deployment stops
+    with :class:`ConfigurationError`, because this build has no mailbox storage
+    layer yet and refuses to invent a token table.  ``agentplane`` needs none.
     """
     return EmailTrackerServer(
         MailServerSettings.from_env(),
         AsyncInMemoryMailboxStore(),
+        identity_database,
     ).asgi
 
 
@@ -232,7 +306,9 @@ def main() -> None:
 
     The in-memory store backs this shell until the PostgreSQL mailbox store
     lands; the tool layer only sees the ``AsyncMailboxStore`` contract, so
-    swapping it is a constructor change, not a rewrite.
+    swapping it is a constructor change, not a rewrite.  A ``local`` deployment
+    needs the identity connection this process cannot create yet, so it stops
+    with a message naming what is missing; ``agentplane`` starts as before.
     """
     EmailTrackerServer(
         MailServerSettings.from_env(),

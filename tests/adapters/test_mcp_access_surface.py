@@ -1,9 +1,11 @@
 # tests/adapters/test_mcp_access_surface.py
 
-"""Manifest, scopes, bearer verification, probes and server assembly.
+"""Manifest, scopes, credentials, probes and server assembly.
 
 Everything here is an in-process call: no socket is opened, no token is
-minted, and the store is the in-memory one.
+minted, and the mailbox store is the in-memory one.  A ``local`` deployment
+additionally carries a real (throwaway) SQLite identity database, because its
+credential verifier reads rows; ``agentplane`` needs none.
 """
 
 from __future__ import annotations
@@ -17,9 +19,9 @@ from rhosocial.agentplane import PRM_PATH
 from rhosocial.agentplane.errors import ConfigurationError
 from rhosocial.agentplane.security import Principal
 from rhosocial.agentplane.security.identity import reset_current_principal, set_current_principal
+from rhosocial.user.identity.token import AsyncLocalTokenVerifier
 
 from rhosocial.email_tracker import __version__
-from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
 from rhosocial.email_tracker.adapters.mcp.config import (
     IdentityOAuthSettings,
     IdentitySystem,
@@ -45,14 +47,7 @@ from rhosocial.email_tracker.core.mailbox.memory import (
     AsyncInMemoryMailboxStore,
     InMemoryMailboxStore,
 )
-
-
-class Settings:
-    """Settings with a test credential and no environment involved."""
-
-    @staticmethod
-    def make(token: str = "test-token") -> MailServerSettings:
-        return MailServerSettings(bearer_token=SecretStr(token))
+from tests.adapters.identity_support import IdentityEnvironment, LocalDeployment
 
 
 class AsgiRecorder:
@@ -122,15 +117,15 @@ class TestScopes:
 
 class TestManifest:
     def test_document_matches_the_platform_contract(self) -> None:
-        manifest = MailManifestBuilder(Settings.make()).build()
+        manifest = MailManifestBuilder(LocalDeployment.local()).build()
         assert manifest.schema_version == 1
         assert manifest.app_id == "mail"
         assert manifest.version == __version__
         assert manifest.default_language in manifest.languages
         assert {"en", "zh-CN", "ar", "fr", "ru", "es"} <= set(manifest.languages)
-        assert manifest.entry_points["mcp"] == "http://127.0.0.1:8000/mcp"
-        assert manifest.health["live"] == "http://127.0.0.1:8000/livez"
-        assert manifest.health["ready"] == "http://127.0.0.1:8000/readyz"
+        assert manifest.entry_points["mcp"] == "http://testserver/mcp"
+        assert manifest.health["live"] == "http://testserver/livez"
+        assert manifest.health["ready"] == "http://testserver/readyz"
         assert manifest.identity.binding == "service_token"
         assert manifest.identity.audience == "mail"
         assert manifest.identity.scopes == SCOPES
@@ -139,7 +134,8 @@ class TestManifest:
         assert manifest.capabilities == {"directory_snapshot": False}
 
     def test_document_carries_no_credential(self) -> None:
-        payload = MailManifestBuilder(Settings.make("super-secret")).build()
+        settings = LocalDeployment.local(identity_session_secret=SecretStr("super-secret"))
+        payload = MailManifestBuilder(settings).build()
         assert "super-secret" not in json.dumps(payload.model_dump(mode="json"))
 
     def test_app_id_must_match_the_platform_pattern(self) -> None:
@@ -189,33 +185,6 @@ class TestManifest:
             )
 
 
-class TestStaticBearer:
-    async def test_the_configured_token_resolves_the_operator(self) -> None:
-        source = StaticBearerCredentialSource("secret", SCOPES)
-        principal = await source.verify("secret")
-        assert principal is not None
-        assert principal.central_user_id == "operator"
-        assert principal.scopes == frozenset(SCOPES)
-        assert source.metadata() is None
-
-    @pytest.mark.parametrize("presented", ["", "wrong", "secret "])
-    async def test_other_strings_are_refused(self, presented: str) -> None:
-        source = StaticBearerCredentialSource("secret", SCOPES)
-        assert await source.verify(presented) is None
-
-    async def test_the_sdk_view_is_an_access_token(self) -> None:
-        source = StaticBearerCredentialSource("secret", SCOPES)
-        accepted = await source.verify_token("secret")
-        assert accepted is not None
-        assert accepted.subject == "operator"
-        assert accepted.scopes == sorted(SCOPES)
-        assert await source.verify_token("wrong") is None
-
-    def test_an_empty_configured_token_is_refused(self) -> None:
-        with pytest.raises(ConfigurationError):
-            StaticBearerCredentialSource("", SCOPES)
-
-
 class TestBearerActorReader:
     def test_reads_the_published_principal(self) -> None:
         principal = Principal(
@@ -238,7 +207,7 @@ class TestMailSurface:
     def surface(cls, store: Any = None, app: Any = None) -> MailSurface:
         return MailSurface(
             app if app is not None else StubApp(),
-            MailManifestBuilder(Settings.make()).build(),
+            MailManifestBuilder(LocalDeployment.local()).build(),
             store if store is not None else AsyncInMemoryMailboxStore(),
         )
 
@@ -272,8 +241,12 @@ class TestMailSurface:
 
 
 class TestServerAssembly:
-    async def test_every_declared_tool_is_registered_with_typed_io(self) -> None:
-        server = EmailTrackerServer(Settings.make(), AsyncInMemoryMailboxStore())
+    async def test_every_declared_tool_is_registered_with_typed_io(
+        self, identity: IdentityEnvironment
+    ) -> None:
+        server = EmailTrackerServer(
+            LocalDeployment.local(), AsyncInMemoryMailboxStore(), identity.database
+        )
         tools = await server.mcp_server.list_tools()
         assert {tool.name for tool in tools} == set(TOOL_SCOPES)
         assert all(tool.output_schema is not None for tool in tools)
@@ -281,8 +254,12 @@ class TestServerAssembly:
         assert "query" in by_name["list_messages"].input_schema["properties"]
         assert "message" in by_name["delete_message"].input_schema["properties"]
 
-    async def test_no_tool_accepts_an_identity_argument(self) -> None:
-        server = EmailTrackerServer(Settings.make(), AsyncInMemoryMailboxStore())
+    async def test_no_tool_accepts_an_identity_argument(
+        self, identity: IdentityEnvironment
+    ) -> None:
+        server = EmailTrackerServer(
+            LocalDeployment.local(), AsyncInMemoryMailboxStore(), identity.database
+        )
         tools = await server.mcp_server.list_tools()
         for tool in tools:
             properties = tool.input_schema.get("properties", {})
@@ -290,9 +267,22 @@ class TestServerAssembly:
             assert "principal" not in properties
             assert "actor" not in properties
 
-    async def test_local_mode_publishes_no_protected_resource_document(self) -> None:
-        """One self-issued token has no issuer to advertise, so the path is a 404."""
-        server = EmailTrackerServer(Settings.make(), AsyncInMemoryMailboxStore())
+    async def test_the_local_credential_source_is_the_library_verifier(
+        self, identity: IdentityEnvironment
+    ) -> None:
+        server = EmailTrackerServer(
+            LocalDeployment.local(), AsyncInMemoryMailboxStore(), identity.database
+        )
+        assert isinstance(server.credential_source, AsyncLocalTokenVerifier)
+        assert server.credential_source.metadata() is None
+
+    async def test_local_mode_publishes_no_protected_resource_document(
+        self, identity: IdentityEnvironment
+    ) -> None:
+        """One self-issued credential has no issuer to advertise, so the path is a 404."""
+        server = EmailTrackerServer(
+            LocalDeployment.local(), AsyncInMemoryMailboxStore(), identity.database
+        )
         response = await AsgiProbe.get(server.asgi, PRM_PATH)
         assert response.status == 404
         assert response.json() == {"error": "not_found"}
@@ -302,6 +292,7 @@ class TestServerAssembly:
             identity_system=IdentitySystem.AGENTPLANE,
             identity_oauth=IdentityOAuthSettings(issuer="https://id.example.com/realms/rhosocial"),
             public_url="https://mail.example.com",
+            allowed_hosts=("mail.example.com:*",),
         )
         server = EmailTrackerServer(settings, AsyncInMemoryMailboxStore())
         response = await AsgiProbe.get(server.asgi, PRM_PATH)
@@ -319,8 +310,9 @@ class TestSettings:
                 "EMAIL_TRACKER_BIND_HOST": "0.0.0.0",
                 "EMAIL_TRACKER_BIND_PORT": "9000",
                 "EMAIL_TRACKER_PUBLIC_URL": "https://mail.example.com",
-                "EMAIL_TRACKER_TOKEN": "env-token",
-                "EMAIL_TRACKER_TOKEN_SCOPES": "mail.messages:read",
+                "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": "env-secret",
+                "EMAIL_TRACKER_IDENTITY_SESSION_SECURE": "true",
+                "EMAIL_TRACKER_IDENTITY_SESSION_TTL_SECONDS": "900",
                 "EMAIL_TRACKER_ALLOWED_HOSTS": "mail.example.com:*,proxy:*",
                 "EMAIL_TRACKER_ALLOWED_ORIGINS": "https://mail.example.com",
             }
@@ -329,32 +321,32 @@ class TestSettings:
         assert settings.bind_port == 9000
         assert settings.public_url == "https://mail.example.com"
         assert settings.mcp_url == "https://mail.example.com/mcp"
-        assert settings.token_scopes == ("mail.messages:read",)
+        assert settings.identity_session_secret is not None
+        assert settings.identity_session_secret.get_secret_value() == "env-secret"
+        assert settings.identity_session_secure is True
+        assert settings.identity_session_ttl_seconds == 900
         assert settings.effective_allowed_hosts() == ["mail.example.com:*", "proxy:*"]
         assert settings.effective_allowed_origins() == ["https://mail.example.com"]
-        assert settings.bearer_token.get_secret_value() == "env-token"
 
-    def test_from_env_requires_a_credential(self) -> None:
-        with pytest.raises(ConfigurationError):
+    def test_from_env_requires_the_session_secret(self) -> None:
+        with pytest.raises(ValidationError, match="IDENTITY_SESSION_SECRET"):
             MailServerSettings.from_env({})
 
-    def test_from_env_prefers_the_token_file(self, tmp_path: Any) -> None:
-        token_file = tmp_path / "token"
-        token_file.write_text("file-token\n", encoding="utf-8")
+    def test_from_env_derives_secure_from_the_public_scheme(self) -> None:
         settings = MailServerSettings.from_env(
             {
-                "EMAIL_TRACKER_TOKEN_FILE": str(token_file),
-                "EMAIL_TRACKER_TOKEN": "inline-token",
+                "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": "secret",
+                "EMAIL_TRACKER_PUBLIC_URL": "https://mail.example.com",
             }
         )
-        assert settings.bearer_token.get_secret_value() == "file-token"
+        assert settings.identity_session_secure is True
 
-    def test_from_env_refuses_an_unknown_scope(self) -> None:
-        with pytest.raises(ValidationError):
+    def test_from_env_refuses_a_non_boolean_secure_flag(self) -> None:
+        with pytest.raises(ConfigurationError, match="must be a boolean"):
             MailServerSettings.from_env(
                 {
-                    "EMAIL_TRACKER_TOKEN": "token",
-                    "EMAIL_TRACKER_TOKEN_SCOPES": "mail.nope:read",
+                    "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": "secret",
+                    "EMAIL_TRACKER_IDENTITY_SESSION_SECURE": "maybe",
                 }
             )
 
@@ -362,7 +354,16 @@ class TestSettings:
         with pytest.raises(ValidationError):
             MailServerSettings.from_env(
                 {
-                    "EMAIL_TRACKER_TOKEN": "token",
+                    "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": "secret",
                     "EMAIL_TRACKER_PUBLIC_URL": "mail.example.com",
+                }
+            )
+
+    def test_from_env_refuses_an_empty_cookie_name(self) -> None:
+        with pytest.raises(ValidationError):
+            MailServerSettings.from_env(
+                {
+                    "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": "secret",
+                    "EMAIL_TRACKER_IDENTITY_SESSION_COOKIE": "a b",
                 }
             )

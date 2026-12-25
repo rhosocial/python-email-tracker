@@ -2,10 +2,12 @@
 
 """Identity-system selection and the coordinates each system requires.
 
-One deployment runs one identity system for its whole lifetime: ``local`` keeps
-the static bearer token, ``agentplane`` verifies Keycloak JWTs against the
-issuer's cached JWKS.  No socket is opened and no token is minted here; the
-verifier is exercised only on strings it refuses before any key lookup.
+One deployment runs one identity system for its whole lifetime: ``local``
+authenticates with opaque tokens in the deployment's identity tables (and
+mounts the library's sign-in surface), ``agentplane`` verifies Keycloak JWTs
+against the issuer's cached JWKS.  No socket is opened and no token is minted
+here; the ``agentplane`` verifier is exercised only on strings it refuses
+before any key lookup.
 """
 
 from __future__ import annotations
@@ -17,8 +19,8 @@ import pytest
 from pydantic import SecretStr, ValidationError
 from rhosocial.agentplane.errors import ConfigurationError, Unauthenticated
 from rhosocial.agentplane.security import JwtTokenVerifier
+from rhosocial.user.identity.token import AsyncLocalTokenVerifier
 
-from rhosocial.email_tracker.adapters.mcp.auth import StaticBearerCredentialSource
 from rhosocial.email_tracker.adapters.mcp.config import (
     IdentityOAuthSettings,
     IdentitySystem,
@@ -27,14 +29,15 @@ from rhosocial.email_tracker.adapters.mcp.config import (
 from rhosocial.email_tracker.adapters.mcp.scopes import APP_ID, MESSAGE_WRITE, SCOPES
 from rhosocial.email_tracker.adapters.mcp.server import EmailTrackerServer
 from rhosocial.email_tracker.core.mailbox.memory import AsyncInMemoryMailboxStore
+from tests.adapters.identity_support import IdentityEnvironment, LocalDeployment
 
 
 class Deployments:
     """The canonical blocks, as environment mappings or as built settings."""
 
-    ISSUER = "https://id.example.com/realms/rhosocial"
+    ISSUER = LocalDeployment.ISSUER
     PUBLIC_URL = "https://mail.example.com"
-    TOKEN = "test-token"
+    SECRET = "the-standalone-session-secret"
 
     @classmethod
     def agentplane_env(cls, **overrides: str) -> dict[str, str]:
@@ -52,7 +55,7 @@ class Deployments:
         """Every variable a ``local`` deployment names."""
         values = {
             "EMAIL_TRACKER_IDENTITY_SYSTEM": "local",
-            "EMAIL_TRACKER_TOKEN": cls.TOKEN,
+            "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": cls.SECRET,
             "EMAIL_TRACKER_PUBLIC_URL": cls.PUBLIC_URL,
         }
         values.update(overrides)
@@ -70,31 +73,35 @@ class Deployments:
         return MailServerSettings(**values)
 
     @classmethod
-    def server(cls, settings: MailServerSettings) -> EmailTrackerServer:
-        return EmailTrackerServer(settings, AsyncInMemoryMailboxStore())
+    def server(cls, settings: MailServerSettings, identity: Any = None) -> EmailTrackerServer:
+        return EmailTrackerServer(settings, AsyncInMemoryMailboxStore(), identity)
 
 
-class UnreadStaticToken(dict):
-    """An environment that fails the test when a static-token variable is read."""
+class UnreadNames(dict):
+    """An environment that fails the test when a variable it must not read is read."""
 
-    TOKEN_NAMES = ("EMAIL_TRACKER_TOKEN", "EMAIL_TRACKER_TOKEN_FILE")
+    def __init__(self, names: tuple[str, ...], values: dict[str, str]) -> None:
+        super().__init__(values)
+        self.names = names
 
     def get(self, name: str, default: Any = None) -> Any:
-        if name in self.TOKEN_NAMES:
-            raise AssertionError(f"{name} was read in agentplane mode")
+        if name in self.names:
+            raise AssertionError(f"{name} was read by the other identity system")
         return super().get(name, default)
 
 
 class TestModeSelection:
-    def test_local_is_the_default_and_keeps_the_static_bearer_source(self) -> None:
-        settings = MailServerSettings(bearer_token=SecretStr(Deployments.TOKEN))
-        assert settings.identity_system is IdentitySystem.LOCAL
-        assert settings.oauth is None
-        source = Deployments.server(settings).credential_source
-        assert isinstance(source, StaticBearerCredentialSource)
+    async def test_local_uses_the_library_token_verifier(
+        self, identity: IdentityEnvironment
+    ) -> None:
+        settings = LocalDeployment.local()
+        server = Deployments.server(settings, identity.database)
+        source = server.credential_source
+        assert isinstance(source, AsyncLocalTokenVerifier)
         assert source.metadata() is None
+        assert source.resource == f"{LocalDeployment.PUBLIC_URL}/mcp"
 
-    def test_agentplane_selects_the_jwks_verifier(self) -> None:
+    async def test_agentplane_selects_the_jwks_verifier(self) -> None:
         server = Deployments.server(Deployments.agentplane_settings())
         assert isinstance(server.credential_source, JwtTokenVerifier)
         assert server.credential_source.metadata() == {
@@ -102,26 +109,35 @@ class TestModeSelection:
             "jwks_uri": f"{Deployments.ISSUER}/protocol/openid-connect/certs",
         }
 
-    def test_one_verifier_serves_the_sdk_and_the_metadata(self) -> None:
+    async def test_one_verifier_serves_the_sdk_and_the_metadata(
+        self, identity: IdentityEnvironment
+    ) -> None:
         """One object fills all three roles, so verification and discovery agree."""
-        server = Deployments.server(Deployments.agentplane_settings())
+        server = Deployments.server(LocalDeployment.local(), identity.database)
         assert server.mcp_server._token_verifier is server.credential_source  # noqa: SLF001
 
-    def test_agentplane_ignores_a_configured_static_token(self) -> None:
-        settings = Deployments.agentplane_settings(bearer_token=SecretStr("unused"))
-        server = Deployments.server(settings)
-        assert isinstance(server.credential_source, JwtTokenVerifier)
-
-    def test_local_mode_ignores_the_oauth_block(self) -> None:
+    async def test_local_mode_ignores_the_oauth_block(self, identity: IdentityEnvironment) -> None:
         """One deployment selects one system; the other's coordinates never authenticate."""
         settings = MailServerSettings.from_env(
             Deployments.local_env(EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER=Deployments.ISSUER)
         )
         assert settings.oauth is None
-        source = Deployments.server(settings).credential_source
-        assert isinstance(source, StaticBearerCredentialSource)
+        server = Deployments.server(settings, identity.database)
+        assert isinstance(server.credential_source, AsyncLocalTokenVerifier)
 
-    def test_the_tool_scope_map_reaches_the_assembly(self) -> None:
+    async def test_agentplane_refuses_a_local_identity_database(
+        self, identity: IdentityEnvironment
+    ) -> None:
+        """A process that could reach both would let a request choose its system."""
+        with pytest.raises(ConfigurationError, match="one identity system"):
+            Deployments.server(Deployments.agentplane_settings(), identity.database)
+
+    async def test_local_refuses_to_start_without_an_identity_database(self) -> None:
+        """The report of the missing storage layer: a refusal, not a fake table."""
+        with pytest.raises(ConfigurationError, match="identity database"):
+            Deployments.server(LocalDeployment.local())
+
+    async def test_the_tool_scope_map_reaches_the_assembly(self) -> None:
         """Per-tool enforcement reads the one declared map, whichever system verifies."""
         server = Deployments.server(Deployments.agentplane_settings())
         assert server.service_config.scopes_supported == SCOPES
@@ -174,35 +190,64 @@ class TestAgentplaneSettings:
         assert str(auth.issuer_url).rstrip("/") == Deployments.ISSUER
         assert str(auth.resource_server_url).rstrip("/") == f"{Deployments.PUBLIC_URL}/mcp"
 
-    def test_a_local_deployment_still_needs_the_static_token(self) -> None:
-        with pytest.raises(ValidationError, match="bearer token"):
+    def test_agentplane_needs_no_local_coordinates(self) -> None:
+        """The JWKS deployment never requires (or reads) the cookie signing key."""
+        settings = Deployments.agentplane_settings()
+        assert settings.identity_session_secret is None
+        assert settings.identity_session_cookie == MailServerSettings.DEFAULT_SESSION_COOKIE
+        assert settings.identity_session_ttl_seconds == (
+            MailServerSettings.DEFAULT_SESSION_TTL_SECONDS
+        )
+
+
+class TestLocalSettings:
+    def test_local_needs_a_session_secret(self) -> None:
+        with pytest.raises(ValidationError, match="IDENTITY_SESSION_SECRET"):
             MailServerSettings()
+
+    def test_a_blank_secret_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="must not be blank"):
+            MailServerSettings(identity_session_secret=SecretStr("  "))
 
     def test_local_mode_keeps_its_own_coordinates(self) -> None:
         settings = MailServerSettings.from_env(Deployments.local_env())
         assert settings.identity_system is IdentitySystem.LOCAL
         assert settings.oauth is None
+        assert settings.identity_session_secret is not None
         assert settings.resource_url == f"{Deployments.PUBLIC_URL}/mcp"
-        assert Deployments.server(settings).service_config.resource == (
-            f"{Deployments.PUBLIC_URL}/mcp"
+
+
+class TestEachSystemReadsOnlyItsBlock:
+    LOCAL_NAMES = (
+        "EMAIL_TRACKER_IDENTITY_SESSION_SECRET",
+        "RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET",
+        "EMAIL_TRACKER_IDENTITY_SESSION_COOKIE",
+        "RHOSOCIAL_MAIL_IDENTITY_SESSION_COOKIE",
+    )
+    OAUTH_NAMES = (
+        "EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER",
+        "RHOSOCIAL_MAIL_IDENTITY_OAUTH_ISSUER",
+        "EMAIL_TRACKER_IDENTITY_OAUTH_AUDIENCE",
+        "RHOSOCIAL_MAIL_IDENTITY_OAUTH_AUDIENCE",
+    )
+
+    def test_agentplane_never_reads_the_local_block(self) -> None:
+        settings = MailServerSettings.from_env(
+            UnreadNames(self.LOCAL_NAMES, Deployments.agentplane_env())
         )
+        assert settings.identity_session_secret is None
 
-
-class TestStaticTokenIsNotRead:
-    def test_the_settings_never_read_it_in_agentplane_mode(self) -> None:
-        settings = MailServerSettings.from_env(UnreadStaticToken(Deployments.agentplane_env()))
-        assert settings.bearer_token is None
-
-    def test_the_assembled_app_builds_without_one(self) -> None:
-        settings = MailServerSettings.from_env(UnreadStaticToken(Deployments.agentplane_env()))
-        server = Deployments.server(settings)
-        assert isinstance(server.credential_source, JwtTokenVerifier)
+    def test_local_never_reads_the_oauth_block(self) -> None:
+        settings = MailServerSettings.from_env(
+            UnreadNames(self.OAUTH_NAMES, Deployments.local_env())
+        )
+        assert settings.oauth is None
 
 
 class TestAsymmetricOnly:
     async def test_a_string_that_is_not_a_jwt_resolves_to_nobody(self) -> None:
         source = Deployments.server(Deployments.agentplane_settings()).credential_source
-        assert not isinstance(source, StaticBearerCredentialSource)
+        assert not isinstance(source, AsyncLocalTokenVerifier)
         assert await source.verify("not-a-jwt") is None
 
     async def test_a_symmetric_token_is_refused_before_any_key_lookup(self) -> None:
