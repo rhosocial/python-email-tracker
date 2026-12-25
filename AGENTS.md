@@ -57,19 +57,22 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 
 ## 部署身份模式
 
-一份部署在整个生命周期内只选一种身份系统，由 `EMAIL_TRACKER_IDENTITY_SYSTEM`
+一份部署在整个生命周期内只选一种身份系统，由 `RHOSOCIAL_MAIL_IDENTITY_SYSTEM`
 决定；业务核心与工具集合不因此改变。
 
 | 模式 | 身份来源 | 必需的变量 |
 |---|---|---|
-| `local`（默认） | 一个 operator bearer 令牌 | `EMAIL_TRACKER_TOKEN` 或 `EMAIL_TRACKER_TOKEN_FILE` |
-| `agentplane` | Keycloak JWT，本地 JWKS 验签 | `EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER` |
+| `local`（默认） | 一个 operator bearer 令牌 | `RHOSOCIAL_MAIL_TOKEN` 或 `RHOSOCIAL_MAIL_TOKEN_FILE` |
+| `agentplane` | Keycloak JWT，本地 JWKS 验签 | `RHOSOCIAL_MAIL_IDENTITY_OAUTH_ISSUER` |
 
 - 规范变量名只有上述这一套；`agentplane` 的其余坐标都有默认值：
-  `EMAIL_TRACKER_IDENTITY_OAUTH_AUDIENCE`（默认 `mail`）、
-  `EMAIL_TRACKER_IDENTITY_OAUTH_JWKS_URI`（默认
-  `<issuer>/protocol/openid-connect/certs`）、`EMAIL_TRACKER_IDENTITY_RESOURCE`
-  （默认 `<EMAIL_TRACKER_PUBLIC_URL>/mcp`）。
+  `RHOSOCIAL_MAIL_IDENTITY_OAUTH_AUDIENCE`（默认 `mail`）、
+  `RHOSOCIAL_MAIL_IDENTITY_OAUTH_JWKS_URI`（默认
+  `<issuer>/protocol/openid-connect/certs`）、`RHOSOCIAL_MAIL_IDENTITY_RESOURCE`
+  （默认 `<RHOSOCIAL_MAIL_PUBLIC_URL>/mcp`）。
+- 变量名统一为 `<BRAND>_MAIL_<FIELD>`：`<BRAND>` 取自 `APP_BRAND`（默认
+  `RHOSOCIAL`，设成 `ACME` 即得 `ACME_MAIL_*`）。无品牌前缀的旧名
+  （`EMAIL_TRACKER_<FIELD>`）在本次发布仍作为别名接受，下个版本移除。
 - `agentplane` 模式**不读**静态令牌变量；`local` 模式**不读** OAuth 变量。
   选中的系统决定 PRM（`/.well-known/oauth-protected-resource`）是否有内容：
   `agentplane` 回答 200 并列出 `authorization_servers`，`local` 回答 404。

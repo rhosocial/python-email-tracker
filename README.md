@@ -35,11 +35,11 @@ The mailbox MCP server runs over Streamable HTTP in one of two identity modes:
 
 ```bash
 # local (default): one operator bearer token
-EMAIL_TRACKER_TOKEN=<bearer-token> rhosocial-email-tracker-mcp
+RHOSOCIAL_MAIL_TOKEN=<bearer-token> rhosocial-email-tracker-mcp
 
 # agentplane: Keycloak JWTs, verified locally against the issuer's JWKS
-EMAIL_TRACKER_IDENTITY_SYSTEM=agentplane \
-EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER=https://id.example.com/realms/rhosocial \
+RHOSOCIAL_MAIL_IDENTITY_SYSTEM=agentplane \
+RHOSOCIAL_MAIL_IDENTITY_OAUTH_ISSUER=https://id.example.com/realms/rhosocial \
 rhosocial-email-tracker-mcp
 ```
 
@@ -48,13 +48,16 @@ Tools: `whoami`, `list_messages`, `get_message_summary`, `get_message_body`,
 models; identity always comes from the bearer token, never from a tool
 argument.
 
-Configuration is read from `EMAIL_TRACKER_*` variables: `IDENTITY_SYSTEM`,
+Configuration is read from `RHOSOCIAL_MAIL_*` variables: `IDENTITY_SYSTEM`,
 `PUBLIC_URL`, `BIND_HOST`, `BIND_PORT`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`,
 `LOG_LEVEL`, and for the selected identity system either `TOKEN` / `TOKEN_FILE`
 with `TOKEN_SCOPES` / `TOKEN_SUBJECT` (`local`), or `IDENTITY_OAUTH_ISSUER`
 with `IDENTITY_OAUTH_AUDIENCE` (default `mail`), `IDENTITY_OAUTH_JWKS_URI`
 (default the issuer's `protocol/openid-connect/certs`) and `IDENTITY_RESOURCE`
 (default `<PUBLIC_URL>/mcp`) (`agentplane`).
+
+The pre-brand `EMAIL_TRACKER_*` names are accepted as aliases for one release;
+the branded name wins when both are set, and a read alias is logged.
 
 The same ASGI surface serves `/.well-known/agent-app.json` (the application
 manifest), `/.well-known/oauth-protected-resource` (the PRM document in
