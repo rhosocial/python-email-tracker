@@ -36,12 +36,14 @@ roles that must agree -- the SDK's ``token_verifier``, the framework's
 verified with and the authorization server a client is told to visit cannot
 drift apart.
 
-The application keeps no database of its own yet (the mailbox store is in
-memory), so a ``local`` deployment must hand over the identity connection
-(:class:`~rhosocial.email_tracker.adapters.mcp.local_identity.LocalIdentityDatabase`).
-Without one the assembly refuses to start instead of growing an in-process
-token table that would look like persistence and lose every credential on
-restart.
+A ``local`` deployment has a database of its own: the family's
+``<BRAND>_MAIL_DB_*`` block names the PostgreSQL server and the schema
+(``mail``) that holds the identity tables.  The ASGI lifespan's startup opens
+the pool and provisions those tables through the library's named queries
+(qualified names and foreign keys); missing coordinates fail at assembly and an
+unreachable server fails startup, never a request.  The **mailbox** store is
+still in memory -- authentication does not depend on it -- and its PostgreSQL
+cache joins this same database when the storage layer lands.
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ from rhosocial.email_tracker.adapters.mcp.config import (
 from rhosocial.email_tracker.adapters.mcp.local_identity import (
     LocalIdentity,
     LocalIdentityDatabase,
+    LocalIdentityLifespan,
     LocalIdentityScope,
     LocalIdentitySessionGate,
     PathBranch,
@@ -144,10 +147,15 @@ Mailbox access for coding agents, over one mailbox store.
 
         ``agentplane`` never constructs it: a deployment that could reach both
         would let a request pick its identity system.  ``local`` needs the
-        identity connection, because its accounts, sessions and tokens live in
-        the deployment's own tables; this application has no mailbox database
-        yet, so the caller supplies one or the assembly stops with a message
-        that names what is missing.
+        deployment's own database, because its accounts, sessions and tokens
+        live in tables there; the database block is ``<BRAND>_MAIL_DB_*`` and
+        an embedding that already holds a pool may pass one instead.
+
+        Missing coordinates are a configuration error raised here, at assembly
+        (startup), naming the variables to set -- never a failure discovered on
+        the first sign-in.  The database itself is opened and its tables
+        provisioned in the ASGI lifespan's startup, which reports an
+        unreachable server or an insufficient role there too.
         """
         if self.settings.identity_system is IdentitySystem.AGENTPLANE:
             if database is not None:
@@ -156,14 +164,17 @@ Mailbox access for coding agents, over one mailbox store.
                     "one deployment selects exactly one identity system"
                 )
             return None
-        if database is None:
+        resolved = database
+        if resolved is None and self.settings.identity_db is not None:
+            resolved = LocalIdentityDatabase.from_settings(self.settings.identity_db)
+        if resolved is None:
             raise ConfigurationError(
-                "IDENTITY_SYSTEM=local needs the deployment's identity database "
-                "(users, user_infos, password_auths, local_tokens): this build has no "
-                "mailbox storage layer to supply one. Construct EmailTrackerServer with "
-                "a LocalIdentityDatabase, or deploy with IDENTITY_SYSTEM=agentplane"
+                "IDENTITY_SYSTEM=local needs the deployment's identity database: set "
+                "DB_HOST, DB_NAME and DB_USER (also DB_PORT, DB_PASSWORD, DB_SCHEMA) "
+                "or pass a LocalIdentityDatabase; without it there is nowhere to keep "
+                "accounts, password credentials and opaque tokens"
             )
-        return LocalIdentity(self.settings, database)
+        return LocalIdentity(self.settings, resolved)
 
     def build_credential_source(self) -> MailCredentialSource:
         """Select the one verifier this deployment authenticates with.
@@ -239,7 +250,8 @@ Mailbox access for coding agents, over one mailbox store.
         )
         if self.identity is None:
             return MailSurface(inner, self.manifest, self.store)
-        return MailSurface(self.build_identity_routes(inner), self.manifest, self.store)
+        surface = MailSurface(self.build_identity_routes(inner), self.manifest, self.store)
+        return LocalIdentityLifespan(surface, self.identity.database)
 
     def build_identity_routes(self, inner: Any) -> Any:
         """Serve the sign-in form and its assets beside the MCP endpoint.
@@ -289,10 +301,12 @@ def create_asgi_app(identity_database: LocalIdentityDatabase | None = None) -> A
 
     A deployment can serve this with any ASGI server (the shared
     `uvicorn_win.py` adds the Windows event loop and TLS); `main()` below is the
-    plain-uvicorn path.  *identity_database* is how a ``local`` deployment
-    supplies its identity connection; without one a ``local`` deployment stops
-    with :class:`ConfigurationError`, because this build has no mailbox storage
-    layer yet and refuses to invent a token table.  ``agentplane`` needs none.
+    plain-uvicorn path.  A ``local`` deployment opens its own database from
+    ``<BRAND>_MAIL_DB_*`` in the lifespan's startup; *identity_database* is only
+    an embedding override (a process that already holds the pool, and the tests).
+    Without coordinates (and without an override) ``local`` stops with
+    :class:`ConfigurationError` at assembly, naming the variables to set.
+    ``agentplane`` needs none and refuses one.
     """
     return EmailTrackerServer(
         MailServerSettings.from_env(),
@@ -304,11 +318,12 @@ def create_asgi_app(identity_database: LocalIdentityDatabase | None = None) -> A
 def main() -> None:
     """Process entry point: read the environment, then serve.
 
-    The in-memory store backs this shell until the PostgreSQL mailbox store
-    lands; the tool layer only sees the ``AsyncMailboxStore`` contract, so
-    swapping it is a constructor change, not a rewrite.  A ``local`` deployment
-    needs the identity connection this process cannot create yet, so it stops
-    with a message naming what is missing; ``agentplane`` starts as before.
+    The in-memory **mailbox** store backs this shell until the PostgreSQL
+    mailbox storage layer lands; the tool layer only sees the ``AsyncMailboxStore``
+    contract, so swapping it is a constructor change, not a rewrite.  Identity
+    does not depend on it: ``local`` opens the deployment database given by
+    ``<BRAND>_MAIL_DB_*`` and provisions the identity tables at startup,
+    ``agentplane`` starts as before.
     """
     EmailTrackerServer(
         MailServerSettings.from_env(),

@@ -19,9 +19,6 @@ from typing import Any
 from pydantic import SecretStr
 from rhosocial.activerecord.backend.impl.sqlite.backend import AsyncSQLiteBackend
 from rhosocial.activerecord.backend.impl.sqlite.config import SQLiteConnectionConfig
-from rhosocial.activerecord.backend.named_expression import resolve_named_expression
-from rhosocial.activerecord.backend.options import ExecutionOptions
-from rhosocial.activerecord.backend.schema import StatementType
 from rhosocial.user.identity.models import AsyncUser
 from rhosocial.user.identity.password import set_password_async
 from rhosocial.user.identity.profile import AsyncProfileRecord
@@ -31,12 +28,10 @@ from rhosocial.user.identity.token import AsyncLocalTokenIssuer
 from rhosocial.email_tracker.adapters.mcp.config import (
     IdentityOAuthSettings,
     IdentitySystem,
+    MailDatabaseSettings,
     MailServerSettings,
 )
-from rhosocial.email_tracker.adapters.mcp.local_identity import (
-    LocalIdentityDatabase,
-    LocalIdentitySchema,
-)
+from rhosocial.email_tracker.adapters.mcp.local_identity import LocalIdentityDatabase
 
 __all__ = ["IdentityEnvironment", "LocalDeployment", "PASSWORD"]
 
@@ -53,22 +48,22 @@ class IdentityEnvironment:
 
     @classmethod
     async def prepare(cls, directory: Path) -> IdentityEnvironment:
-        """Open the pool and apply the identity plan's own statements."""
+        """Open the pool and provision through the application's own path.
+
+        ``start`` is the same call the ASGI lifespan makes: the tables are not
+        created by a test-only copy of the schema, but by the deployment's
+        provisioning method.
+        """
         database = await LocalIdentityDatabase.open(
             lambda: AsyncSQLiteBackend(
                 SQLiteConnectionConfig(database=str(directory / "identity.db"))
             ),
             min_size=1,
             max_size=4,
+            schema=None,
         )
-        environment = cls(database, directory)
-        async with database.connection() as backend:
-            options = ExecutionOptions(stmt_type=StatementType.DDL)
-            for path, params in LocalIdentitySchema.steps(backend.dialect):
-                statement = resolve_named_expression(path, backend.dialect, params)
-                sql, binds = statement.to_sql()
-                await backend.execute(sql, binds, options=options)
-        return environment
+        await database.start()
+        return cls(database, directory)
 
     @property
     def database(self) -> LocalIdentityDatabase:
@@ -155,6 +150,18 @@ class LocalDeployment:
     AGENTPLANE_URL = "https://mail.example.com"
     AGENTPLANE_HOSTS = ("mail.example.com:*",)
     ISSUER = "https://id.example.com/realms/rhosocial"
+
+    @classmethod
+    def database(cls, **overrides: Any) -> MailDatabaseSettings:
+        """One PostgreSQL identity block; nothing connects to it in these tests."""
+        values: dict[str, Any] = {
+            "host": "db.example.test",
+            "name": "mail",
+            "user": "mail",
+            "schema_name": "mail",
+        }
+        values.update(overrides)
+        return MailDatabaseSettings(**values)
 
     @classmethod
     def local(cls, **overrides: Any) -> MailServerSettings:

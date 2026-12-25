@@ -64,7 +64,7 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 
 | 模式 | 身份来源 | 必需的变量 |
 |---|---|---|
-| `local`（默认） | 身份库的独立（standalone）系统：浏览器会话 cookie + 不透明访问令牌 | `RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET`（另有 cookie 名等默认值） |
+| `local`（默认） | 身份库的独立（standalone）系统：浏览器会话 cookie + 不透明访问令牌 | `RHOSOCIAL_MAIL_DB_HOST/DB_NAME/DB_USER` + `RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET`（port/schema/pool 与 cookie 名有默认值） |
 | `agentplane` | Keycloak JWT，本地 JWKS 验签 | `RHOSOCIAL_MAIL_IDENTITY_OAUTH_ISSUER` |
 
 - `local` 是 `rhosocial-user` 的独立身份系统，不是静态 operator 令牌：
@@ -89,14 +89,21 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
 - **没有应用页面**：本服务今天没有 Web 面。挂载的是库自带的登录页；它继承的
   base 模板只是满足该页的契约，不引入任何应用页面。会话门（session gate）每次
   请求校验 cookie 并把结果发布出来，供将来的页面复用；页面本身尚未发明。
-- **存储限制（明确报告，不伪造）**：邮箱存储仍在内存，应用没有数据库，因此
-  **本仓库不创建身份表**。`local` 部署必须把一个 `LocalIdentityDatabase` 交给
-  `EmailTrackerServer`；没有它时装配直接拒绝启动并在消息里点名缺的身份库，而不是
-  造一个进程内令牌表。四张表的命名查询计划以 `LocalIdentitySchema` 暴露（部署给了
-  schema 时表名与外键一并限定），等邮箱存储层落地时由它执行；测试用同一批计划建在
-  一次性 SQLite 上。邮箱存储落地前，`local` 无法在本仓库内启动。
-- 规范变量名：`local` 为 `RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET`、`..._COOKIE`、
-  `..._SECURE`、`..._TTL_SECONDS`、`RHOSOCIAL_MAIL_IDENTITY_CSRF_COOKIE`、
+- **应用自有数据库**：`<BRAND>_MAIL_DB_HOST` / `_DB_PORT` / `_DB_NAME` /
+  `_DB_USER` / `_DB_PASSWORD` / `_DB_SCHEMA` / `_DB_POOL_MIN` / `_DB_POOL_MAX`
+  （host / name / user 必填；port 默认 5432，schema 默认 `mail`，池默认 1/8）。
+  身份表（`users` / `user_infos` / `password_auths` / `local_tokens`）就建在这个库的
+  配置 schema 里：ASGI lifespan 的 startup 打开连接池，并用
+  `LocalIdentitySchema` 幂等执行库的命名查询（含 `CREATE SCHEMA IF NOT EXISTS`，
+  表与索引 `IF NOT EXISTS`；表名**和每个外键引用**都带 schema，不依赖 `search_path`）。
+  坐标缺失在装配阶段即以配置错误报出并点名变量；连不上或角色无权建 schema 时以
+  `lifespan.startup.failed` 失败，**不在请求路径上崩**。测试走同一条 provisioning 路径，
+  只是把后端换成一次性 SQLite（方言无 schema，名称保持未限定）。
+- **邮箱缓存仍是内存**：邮件不跨重启、无检索索引、无状态史 / outbox / 多实例共享。
+  认证**不依赖**它——身份行是数据库里的真实记录；邮箱存储层落地后并入同一个库与 schema。
+- 规范变量名：数据库块为 `RHOSOCIAL_MAIL_DB_*`（见上）；`local` 另有
+  `RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET`、`..._COOKIE`、`..._SECURE`、
+  `..._TTL_SECONDS`、`RHOSOCIAL_MAIL_IDENTITY_CSRF_COOKIE`、
   `RHOSOCIAL_MAIL_IDENTITY_LOCALE_COOKIE`；`agentplane` 的其余坐标都有默认值：
   `RHOSOCIAL_MAIL_IDENTITY_OAUTH_AUDIENCE`（默认 `mail`）、
   `RHOSOCIAL_MAIL_IDENTITY_OAUTH_JWKS_URI`（默认

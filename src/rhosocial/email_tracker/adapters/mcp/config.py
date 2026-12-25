@@ -31,6 +31,13 @@ A process that could reach both would let a request pick its identity
 system, so the selector is validated once, here, and neither branch reads the
 other system's coordinates.
 
+Both modes share one deployment database block (``<BRAND>_MAIL_DB_*``): the
+deployment's own PostgreSQL database and the schema it owns.  Today it holds
+the ``local`` identity tables; the mailbox cache will join the same database
+when its storage layer lands.  A block that names only some of its required
+coordinates is refused here, naming every missing variable, rather than
+connecting somewhere the operator did not choose.
+
 The pre-brand names (``EMAIL_TRACKER_<FIELD>``) are still accepted for one
 release as an alias of every key: see :class:`EnvironmentTable`.
 """
@@ -42,7 +49,7 @@ import os
 import re
 from collections.abc import Mapping
 from enum import Enum
-from typing import ClassVar
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -58,6 +65,9 @@ from rhosocial.agentplane.errors import ConfigurationError
 from rhosocial.email_tracker.adapters.mcp.scopes import APP_ID
 
 log = logging.getLogger(__name__)
+
+#: A PostgreSQL schema name this application is willing to qualify DDL with.
+SCHEMA_NAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
 class EnvironmentTable:
@@ -270,8 +280,98 @@ class IdentityOAuthSettings(BaseModel):
         return (hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
 
 
+class MailDatabaseSettings(BaseModel):
+    """The deployment's own PostgreSQL database, and the schema it uses.
+
+    This is the same block every application of this family reads
+    (``<BRAND>_MAIL_DB_HOST`` …): a deployment-level coordinate, not a
+    library internal.  Today it holds the identity tables of ``local`` mode
+    (``users``, ``user_infos``, ``password_auths``, ``local_tokens``); the
+    mailbox cache will join the same database and schema when the storage
+    layer lands.
+
+    ``host``, ``name`` and ``user`` have no defaults: a deployment must name
+    them, because falling back to a guessed host would connect somewhere the
+    operator never chose.  The schema defaults to ``mail`` and every identity
+    statement is qualified with it, so a shared database cannot bind a foreign
+    key to another application's ``users`` table through ``search_path``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    DEFAULT_PORT: ClassVar[int] = 5432
+    """The PostgreSQL port, when the deployment does not name one."""
+    DEFAULT_SCHEMA: ClassVar[str] = "mail"
+    """The schema this application owns when the deployment does not name one."""
+    DEFAULT_POOL_MIN: ClassVar[int] = 1
+    """One pooled connection is enough to serve the identity reads."""
+    DEFAULT_POOL_MAX: ClassVar[int] = 8
+    """The upper bound on concurrent identity operations."""
+
+    host: str
+    port: int = Field(default=DEFAULT_PORT, ge=1, le=65535)
+    name: str
+    user: str
+    password: SecretStr | None = None
+    schema_name: str = DEFAULT_SCHEMA
+    pool_min: int = Field(default=DEFAULT_POOL_MIN, ge=1)
+    pool_max: int = Field(default=DEFAULT_POOL_MAX, ge=1)
+
+    @field_validator("host", "name", "user")
+    @classmethod
+    def check_required_text(cls, value: str) -> str:
+        """A connection coordinate cannot be blank."""
+        text = value.strip()
+        if not text:
+            raise ValueError("a database coordinate must not be blank")
+        return text
+
+    @field_validator("schema_name")
+    @classmethod
+    def check_schema_name(cls, value: str) -> str:
+        """A schema name is an SQL identifier this application qualifies DDL with."""
+        text = value.strip()
+        if not SCHEMA_NAME_PATTERN.match(text):
+            raise ValueError(f"not a schema name: {value!r}")
+        return text
+
+    @model_validator(mode="after")
+    def check_pool_bounds(self) -> MailDatabaseSettings:
+        """A pool whose minimum exceeds its maximum can never be created."""
+        if self.pool_min > self.pool_max:
+            raise ValueError("pool_min must not exceed pool_max")
+        return self
+
+    @property
+    def search_path(self) -> str:
+        """The schema first, ``public`` second for extension objects."""
+        return "public" if self.schema_name == "public" else f"{self.schema_name},public"
+
+    def connection_config(self) -> Any:
+        """The PostgreSQL connection configuration this block describes.
+
+        The PostgreSQL driver is imported here, not at module scope: the
+        settings module is imported by every surface, including ones that never
+        open this database.  UTC is pinned on the connection, so the identity
+        rows' timestamps are read in one timezone regardless of the server's.
+        """
+        from rhosocial.activerecord.backend.impl.postgres.config import (
+            PostgresConnectionConfig,
+        )
+
+        return PostgresConnectionConfig(
+            host=self.host,
+            port=self.port,
+            username=self.user,
+            password=(self.password.get_secret_value() if self.password is not None else None),
+            database=self.name,
+            default_schema=self.schema_name,
+            options={"search_path": self.search_path, "timezone": "UTC"},
+        )
+
+
 class MailServerSettings(BaseModel):
-    """Everything the MCP surface needs to bind, authenticate and sign in."""
+    """Everything the service needs to bind, authenticate, sign in and persist."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -291,6 +391,7 @@ class MailServerSettings(BaseModel):
     public_url: str = "http://127.0.0.1:8000"
     allowed_hosts: tuple[str, ...] = ()
     allowed_origins: tuple[str, ...] = ()
+    identity_db: MailDatabaseSettings | None = None
     # -- the standalone identity system (local mode only) -----------------
     identity_session_secret: SecretStr | None = None
     identity_session_cookie: str = DEFAULT_SESSION_COOKIE
@@ -425,11 +526,12 @@ class MailServerSettings(BaseModel):
         The brand comes from ``APP_BRAND`` inside *environ* (default
         ``RHOSOCIAL``), so an ``ACME`` deployment is configured with
         ``ACME_MAIL_*`` names; the pre-brand ``EMAIL_TRACKER_*`` names are
-        still read for one release.  Each system reads only its own block: in
-        ``local`` the OAuth coordinates are not touched, and in ``agentplane``
-        the session secret is not touched.  The retired static-token names are
-        read in ``local`` **only to warn** -- see
-        :meth:`warn_about_retired_static_token`.
+        still read for one release.  Each identity system reads only its own
+        block: in ``local`` the OAuth coordinates are not touched, and in
+        ``agentplane`` the session secret is not touched.  The deployment
+        database block is common to both (nothing in it is an identity
+        coordinate).  The retired static-token names are read in ``local``
+        **only to warn** -- see :meth:`warn_about_retired_static_token`.
         """
         env = EnvironmentTable(environ if environ is not None else os.environ)
         identity_system = IdentitySystem.parse(env.text("IDENTITY_SYSTEM", "local") or "local")
@@ -445,6 +547,7 @@ class MailServerSettings(BaseModel):
             public_url=public_url,
             allowed_hosts=env.csv("ALLOWED_HOSTS"),
             allowed_origins=env.csv("ALLOWED_ORIGINS"),
+            identity_db=cls.read_database(env),
             identity_session_secret=(
                 None if is_agentplane else env.secret("IDENTITY_SESSION_SECRET")
             ),
@@ -501,6 +604,46 @@ class MailServerSettings(BaseModel):
             audience=env.text("IDENTITY_OAUTH_AUDIENCE", APP_ID) or APP_ID,
             jwks_uri=env.text("IDENTITY_OAUTH_JWKS_URI", "") or "",
             resource=env.text("IDENTITY_RESOURCE", "") or "",
+        )
+
+    @classmethod
+    def read_database(cls, env: EnvironmentTable) -> MailDatabaseSettings | None:
+        """The deployment's database block, or ``None`` when it names none.
+
+        The block is read whole: a deployment that names only some of its
+        coordinates is half-configured, and every missing required name is
+        reported instead of filled with a guess.  The password may be absent
+        (peer/trust auth or a ``.pgpass``), and the port, schema and pool bounds
+        have documented defaults.
+        """
+        names = (
+            "DB_HOST",
+            "DB_PORT",
+            "DB_NAME",
+            "DB_USER",
+            "DB_PASSWORD",
+            "DB_SCHEMA",
+            "DB_POOL_MIN",
+            "DB_POOL_MAX",
+        )
+        raw = {name: env.text(name) for name in names}
+        if not any(raw.values()):
+            return None
+        required = ("DB_HOST", "DB_NAME", "DB_USER")
+        missing = [env.key(name) for name in required if not (raw[name] or "").strip()]
+        if missing:
+            raise ConfigurationError(
+                "the deployment's database is half-configured; missing: " + ", ".join(missing)
+            )
+        return MailDatabaseSettings(
+            host=raw["DB_HOST"] or "",
+            port=env.integer("DB_PORT", MailDatabaseSettings.DEFAULT_PORT),
+            name=raw["DB_NAME"] or "",
+            user=raw["DB_USER"] or "",
+            password=env.secret("DB_PASSWORD"),
+            schema_name=raw["DB_SCHEMA"] or MailDatabaseSettings.DEFAULT_SCHEMA,
+            pool_min=env.integer("DB_POOL_MIN", MailDatabaseSettings.DEFAULT_POOL_MIN),
+            pool_max=env.integer("DB_POOL_MAX", MailDatabaseSettings.DEFAULT_POOL_MAX),
         )
 
     @classmethod

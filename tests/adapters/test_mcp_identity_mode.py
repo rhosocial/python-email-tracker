@@ -26,6 +26,7 @@ from rhosocial.email_tracker.adapters.mcp.config import (
     IdentitySystem,
     MailServerSettings,
 )
+from rhosocial.email_tracker.adapters.mcp.local_identity import LocalIdentityDatabase
 from rhosocial.email_tracker.adapters.mcp.scopes import APP_ID, MESSAGE_WRITE, SCOPES
 from rhosocial.email_tracker.adapters.mcp.server import EmailTrackerServer
 from rhosocial.email_tracker.core.mailbox.memory import AsyncInMemoryMailboxStore
@@ -132,10 +133,18 @@ class TestModeSelection:
         with pytest.raises(ConfigurationError, match="one identity system"):
             Deployments.server(Deployments.agentplane_settings(), identity.database)
 
-    async def test_local_refuses_to_start_without_an_identity_database(self) -> None:
-        """The report of the missing storage layer: a refusal, not a fake table."""
-        with pytest.raises(ConfigurationError, match="identity database"):
-            Deployments.server(LocalDeployment.local())
+    async def test_local_refuses_to_start_without_database_coordinates(self) -> None:
+        """Missing coordinates are a configuration error at assembly, not a fake table."""
+        settings = LocalDeployment.local()
+        assert settings.identity_db is None
+        with pytest.raises(ConfigurationError, match="DB_HOST"):
+            Deployments.server(settings)
+
+    async def test_local_uses_the_configured_database_when_none_is_injected(self) -> None:
+        server = Deployments.server(LocalDeployment.local(identity_db=LocalDeployment.database()))
+        assert server.identity is not None
+        assert isinstance(server.identity.database, LocalIdentityDatabase)
+        assert server.identity.database.pool is None  # opened by the lifespan
 
     async def test_the_tool_scope_map_reaches_the_assembly(self) -> None:
         """Per-tool enforcement reads the one declared map, whichever system verifies."""

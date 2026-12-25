@@ -17,7 +17,11 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from rhosocial.activerecord.backend.impl.postgres.dialect import PostgresDialect
+from rhosocial.activerecord.backend.impl.sqlite.backend import AsyncSQLiteBackend
+from rhosocial.activerecord.backend.impl.sqlite.config import SQLiteConnectionConfig
+from rhosocial.activerecord.backend.impl.sqlite.dialect import SQLiteDialect
 from rhosocial.activerecord.backend.named_expression import resolve_named_expression
 from rhosocial.agentplane import PRM_PATH
 from rhosocial.agentplane.errors import ConfigurationError
@@ -25,15 +29,16 @@ from rhosocial.agentplane.security import JwtTokenVerifier
 from rhosocial.agentplane.shell.mcp import PROTOCOL_REVISION
 from rhosocial.user.identity.token import AsyncLocalTokenVerifier
 
+from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
 from rhosocial.email_tracker.adapters.mcp.local_identity import (
     LocalIdentity,
     LocalIdentityDatabase,
+    LocalIdentityLifespan,
     LocalIdentitySchema,
     LocalIdentityScope,
     LocalIdentitySessionGate,
 )
 from rhosocial.email_tracker.adapters.mcp.server import EmailTrackerServer, create_asgi_app
-from rhosocial.email_tracker.adapters.mcp.surface import MailSurface
 from rhosocial.email_tracker.core.mailbox.memory import AsyncInMemoryMailboxStore
 from tests.adapters.identity_support import (
     PASSWORD,
@@ -519,6 +524,123 @@ class TestAgentplaneNeverBuildsLocal:
         assert response.status_code == 404
 
 
+# ---- the configured database -------------------------------------------------
+
+
+class TestConfiguredDatabase:
+    """The deployment's database block: the family's ``<BRAND>_APP_DB_*`` names."""
+
+    @staticmethod
+    def env(**overrides: str) -> dict[str, str]:
+        values = {
+            "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": LocalDeployment.SECRET,
+            "EMAIL_TRACKER_DB_HOST": "db.example.test",
+            "EMAIL_TRACKER_DB_NAME": "mail",
+            "EMAIL_TRACKER_DB_USER": "mail",
+        }
+        values.update(overrides)
+        return values
+
+    def test_from_env_reads_the_block_and_its_defaults(self) -> None:
+        settings = MailServerSettings.from_env(self.env())
+        database = settings.identity_db
+
+        assert database is not None
+        assert database.host == "db.example.test"
+        assert database.name == "mail"
+        assert database.user == "mail"
+        assert database.password is None
+        assert database.port == 5432
+        assert database.schema_name == "mail"
+        assert (database.pool_min, database.pool_max) == (1, 8)
+
+    def test_every_coordinate_can_be_configured(self) -> None:
+        settings = MailServerSettings.from_env(
+            self.env(
+                EMAIL_TRACKER_DB_PORT="6543",
+                EMAIL_TRACKER_DB_PASSWORD="a-password",
+                EMAIL_TRACKER_DB_SCHEMA="mail_identity",
+                EMAIL_TRACKER_DB_POOL_MIN="2",
+                EMAIL_TRACKER_DB_POOL_MAX="6",
+            )
+        )
+        database = settings.identity_db
+
+        assert database is not None
+        assert database.port == 6543
+        assert database.password is not None
+        assert database.password.get_secret_value() == "a-password"
+        assert database.schema_name == "mail_identity"
+        assert (database.pool_min, database.pool_max) == (2, 6)
+
+    def test_a_partial_block_is_refused_and_names_the_missing_variables(self) -> None:
+        with pytest.raises(ConfigurationError, match="DB_NAME"):
+            MailServerSettings.from_env(
+                {
+                    "EMAIL_TRACKER_IDENTITY_SESSION_SECRET": LocalDeployment.SECRET,
+                    "EMAIL_TRACKER_DB_HOST": "db.example.test",
+                }
+            )
+
+    def test_a_schema_name_must_be_an_identifier(self) -> None:
+        with pytest.raises(ValidationError, match="schema name"):
+            LocalDeployment.database(schema_name="Mail Schema")
+
+    def test_the_connection_names_the_schema_and_pins_utc(self) -> None:
+        configuration = LocalDeployment.database().connection_config()
+
+        assert configuration.username == "mail"
+        assert configuration.database == "mail"
+        assert configuration.default_schema == "mail"
+        assert configuration.options["search_path"] == "mail,public"
+        assert configuration.options["timezone"] == "UTC"
+
+    def test_no_block_is_a_configuration_error_at_assembly(self) -> None:
+        settings = LocalDeployment.local()
+        assert settings.identity_db is None
+        with pytest.raises(ConfigurationError, match="DB_HOST"):
+            EmailTrackerServer(settings, AsyncInMemoryMailboxStore())
+
+    def test_the_zero_argument_factory_reports_it_too(self, monkeypatch: Any) -> None:
+        for name in self.env():
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("EMAIL_TRACKER_IDENTITY_SYSTEM", "local")
+        monkeypatch.setenv("EMAIL_TRACKER_IDENTITY_SESSION_SECRET", "a-secret")
+        with pytest.raises(ConfigurationError, match="DB_HOST"):
+            create_asgi_app()
+
+    def test_the_zero_argument_factory_starts_once_coordinates_are_set(
+        self, monkeypatch: Any
+    ) -> None:
+        for name, value in self.env().items():
+            monkeypatch.setenv(name, value)
+        app = create_asgi_app()
+        assert app is not None
+
+    def test_the_configured_schema_reaches_the_provisioning_plan(self) -> None:
+        database = LocalIdentityDatabase.from_settings(
+            LocalDeployment.database(schema_name="mail_identity")
+        )
+        steps = LocalIdentitySchema.steps(PostgresDialect((18, 0, 0)), schema=database.schema)
+
+        assert database.schema == "mail_identity"
+        assert steps[0] == (
+            LocalIdentitySchema.SCHEMA_QUERY,
+            {"schema": "mail_identity"},
+        )
+
+    def test_assembly_does_not_open_the_database(self) -> None:
+        """The pool is opened (and the tables provisioned) in the lifespan, not here."""
+        server = EmailTrackerServer(
+            LocalDeployment.local(identity_db=LocalDeployment.database()),
+            AsyncInMemoryMailboxStore(),
+        )
+        assert isinstance(server.asgi, LocalIdentityLifespan)
+        assert server.identity is not None
+        assert server.identity.database.pool is None
+        assert server.identity.database.schema == "mail"
+
+
 # ---- the identity tables -----------------------------------------------------
 
 
@@ -533,72 +655,100 @@ class TestIdentitySchema:
             "local_tokens",
         )
 
-    def test_the_postgres_statements_qualify_every_table_and_reference(self) -> None:
+    def test_the_postgres_plan_creates_the_schema_first_and_qualifies_everything(self) -> None:
         dialect = PostgresDialect((18, 0, 0))
+        steps = LocalIdentitySchema.steps(dialect, schema="mail")
         statements = [
-            resolve_named_expression(path, dialect, params).to_sql()[0]
-            for path, params in LocalIdentitySchema.steps(dialect, schema="mail")
+            resolve_named_expression(path, dialect, params).to_sql()[0] for path, params in steps
         ]
+
+        assert steps[0] == (LocalIdentitySchema.SCHEMA_QUERY, {"schema": "mail"})
+        assert statements[0] == 'CREATE SCHEMA IF NOT EXISTS "mail"'
         for table in LocalIdentitySchema.TABLES:
-            prefix = f'CREATE TABLE "mail"."{table}"'
+            prefix = f'CREATE TABLE IF NOT EXISTS "mail"."{table}"'
             assert any(sql.startswith(prefix) for sql in statements), table
         users = next(sql for sql in statements if '"mail"."users" (' in sql)
         assert '"id" SERIAL PRIMARY KEY NOT NULL' in users
         for table in ("user_infos", "password_auths", "local_tokens"):
             sql = next(sql for sql in statements if f'"mail"."{table}" (' in sql)
             assert 'REFERENCES "mail"."users"("id") ON DELETE CASCADE' in sql, table
-        status_index = next(sql for sql in statements if "idx_user_infos_status" in sql)
-        assert 'ON "mail"."user_infos" ("status")' in status_index
+        for table, index in LocalIdentitySchema.INDEXES:
+            sql = next(statement for statement in statements if index in statement)
+            assert f'CREATE INDEX IF NOT EXISTS "{index}" ON "mail"."{table}"' in sql
 
-    def test_without_a_schema_the_names_stay_unqualified(self) -> None:
-        dialect = PostgresDialect((18, 0, 0))
+    def test_the_dialect_without_a_schema_namespace_stays_unqualified(self) -> None:
+        dialect = SQLiteDialect()
+        steps = LocalIdentitySchema.steps(dialect, schema="mail")
         statements = [
-            resolve_named_expression(path, dialect, params).to_sql()[0]
-            for path, params in LocalIdentitySchema.steps(dialect, schema=None)
+            resolve_named_expression(path, dialect, params).to_sql()[0] for path, params in steps
         ]
 
-        assert any(sql.startswith('CREATE TABLE "users"') for sql in statements)
+        assert all(path != LocalIdentitySchema.SCHEMA_QUERY for path, _ in steps)
+        assert any(sql.startswith('CREATE TABLE IF NOT EXISTS "users"') for sql in statements)
         assert all('"mail".' not in sql for sql in statements)
 
-
-# ---- the limitation ----------------------------------------------------------
-
-
-class UnavailableDatabase(LocalIdentityDatabase):
-    """A connection that fails if the application ever opens one."""
-
-    def __init__(self) -> None:
-        pass
-
-    def connection(self) -> Any:
-        raise AssertionError("the application opened the identity database at assembly")
-
-    async def close(self) -> None:
-        return None
-
-
-class TestTheStorageLimitation:
-    async def test_local_refuses_to_start_without_an_identity_database(self) -> None:
-        with pytest.raises(ConfigurationError, match="identity database"):
-            EmailTrackerServer(LocalDeployment.local(), AsyncInMemoryMailboxStore())
-
-    async def test_the_zero_argument_factory_reports_it_too(self, monkeypatch: Any) -> None:
-        monkeypatch.setenv("EMAIL_TRACKER_IDENTITY_SYSTEM", "local")
-        monkeypatch.setenv("EMAIL_TRACKER_IDENTITY_SESSION_SECRET", "a-secret")
-        with pytest.raises(ConfigurationError, match="identity database"):
-            create_asgi_app()
-
-    async def test_assembly_does_not_touch_the_database(self) -> None:
-        """No provisioning and no queries at startup: the app only wires seams."""
-        server = EmailTrackerServer(
-            LocalDeployment.local(),
-            AsyncInMemoryMailboxStore(),
-            UnavailableDatabase(),
+    async def test_startup_provisions_an_empty_database(self, tmp_path: Any) -> None:
+        """An empty SQLite database gains the four tables and their indexes at startup."""
+        database = await LocalIdentityDatabase.open(
+            lambda: AsyncSQLiteBackend(SQLiteConnectionConfig(database=str(tmp_path / "empty.db"))),
+            min_size=1,
+            max_size=4,
+            schema=None,
         )
-        assert isinstance(server.asgi, MailSurface)
-        assert server.identity is not None
+        server = EmailTrackerServer(LocalDeployment.local(), AsyncInMemoryMailboxStore(), database)
+        try:
+            await database.start()
+            await database.start()  # idempotent
+            with TestClient(server.asgi, base_url=LocalDeployment.PUBLIC_URL) as client:
+                assert client.get("/livez").status_code == 200
+                async with database.connection() as backend:
+                    for table in LocalIdentitySchema.TABLES:
+                        assert await backend.introspector.table_exists(table), table
+                    indexes = {
+                        item.name for item in await backend.introspector.list_indexes("user_infos")
+                    }
+                assert {"idx_user_infos_status"} <= indexes
+        finally:
+            await database.close()
 
-    async def test_the_page_renders_without_a_row(self, identity: IdentityEnvironment) -> None:
+    async def test_startup_failure_is_a_lifespan_startup_failure(self) -> None:
+        """An unreachable identity database aborts startup, before any request."""
+
+        class FailingStartup(LocalIdentityDatabase):
+            def __init__(self) -> None:
+                self._owns_lifecycle = True
+                self._closed = False
+
+            async def start(self) -> None:
+                raise RuntimeError("connection refused")
+
+            async def close(self) -> None:
+                return None
+
+        class StubApp:
+            async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+                assert (await receive())["type"] == "lifespan.startup"
+                await send({"type": "lifespan.startup.complete"})
+                assert (await receive())["type"] == "lifespan.shutdown"
+                await send({"type": "lifespan.shutdown.complete"})
+
+        messages = [{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+        sent: list[dict[str, Any]] = []
+
+        async def receive() -> dict[str, Any]:
+            return messages.pop(0)
+
+        async def send(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        app = LocalIdentityLifespan(StubApp(), FailingStartup())
+        await app({"type": "lifespan"}, receive, send)
+
+        assert sent[0]["type"] == "lifespan.startup.failed"
+        assert "identity database unavailable" in sent[0]["message"]
+        assert "connection refused" in sent[0]["message"]
+
+    async def test_the_form_needs_no_row(self, identity: IdentityEnvironment) -> None:
         """GET is the library's form, not a database read; only the submission reads."""
         server = Apps.local(identity)
         with TestClient(server.asgi, base_url=LocalDeployment.PUBLIC_URL) as client:

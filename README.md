@@ -34,8 +34,11 @@ Status: planning. See `AGENTS.md` for working rules and the design documents.
 The mailbox MCP server runs over Streamable HTTP in one of two identity modes:
 
 ```bash
-# local (default): the standalone identity system.
-# It needs the identity database described below; this build cannot create one.
+# local (default): the standalone identity system, on the app's own database
+RHOSOCIAL_MAIL_DB_HOST=db.example.com \
+RHOSOCIAL_MAIL_DB_NAME=mail \
+RHOSOCIAL_MAIL_DB_USER=mail \
+RHOSOCIAL_MAIL_DB_PASSWORD=<db-password> \
 RHOSOCIAL_MAIL_IDENTITY_SESSION_SECRET=<cookie-signing-secret> \
 RHOSOCIAL_MAIL_IDENTITY_SYSTEM=local \
 rhosocial-email-tracker-mcp
@@ -52,7 +55,13 @@ models; identity always comes from the credential, never from a tool argument.
 
 Configuration is read from `RHOSOCIAL_MAIL_*` variables: `IDENTITY_SYSTEM`,
 `PUBLIC_URL`, `BIND_HOST`, `BIND_PORT`, `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`,
-`LOG_LEVEL`, and for the selected identity system either
+`LOG_LEVEL`, the deployment database block
+
+- `DB_HOST` (required), `DB_NAME` (required), `DB_USER` (required),
+  `DB_PORT` (default `5432`), `DB_PASSWORD` (optional), `DB_SCHEMA`
+  (default `mail`), `DB_POOL_MIN` / `DB_POOL_MAX` (default `1` / `8`);
+
+and for the selected identity system either
 
 - `local`: `IDENTITY_SESSION_SECRET` (required),
   `IDENTITY_SESSION_COOKIE` (default `RHOSOCIAL_SESSION`),
@@ -103,15 +112,25 @@ mounted sign-in page is the library's, and the shell it extends exists only to
 satisfy that page.  The session gate verifies the cookie per request and
 publishes it for the pages that will land later; none are invented here.
 
-**Storage limitation (reported, not hidden).**  The mailbox store is in memory,
-so this application has no database to hold the identity tables.  The tables
-are therefore **not provisioned by this repository**: a `local` deployment must
-hand `EmailTrackerServer` a `LocalIdentityDatabase`, and without one the
-assembly stops with a message naming the missing identity database instead of
-inventing an in-process token table.  The library's named-query plan for the
-four tables is exposed as `LocalIdentitySchema` (schema-qualified when a
-deployment names one) for the mailbox storage layer to apply when it lands;
-the tests apply the same plan to a real, throwaway SQLite database.
+**Database and provisioning.**  A `local` deployment owns a PostgreSQL database
+named by `DB_*`; the identity tables live in the configured schema (`mail` by
+default).  The ASGI lifespan's startup opens the pool and applies
+`LocalIdentitySchema` -- the library's named queries for `users`, `user_infos`,
+`password_auths` and `local_tokens` -- idempotently (`CREATE SCHEMA IF NOT
+EXISTS` on dialects with schemas, `CREATE TABLE/INDEX IF NOT EXISTS`), with the
+schema qualifying each table *and* every foreign key it references.  Missing
+coordinates stop the assembly with a message naming the variables; an
+unreachable server or a role that cannot create the schema fails startup, never
+a request.  The ASGI server must run its lifespan (uvicorn's default): that is
+where the database is opened and the tables provisioned.  Tests run the same
+path against a real SQLite database.
+
+**What the mailbox still lacks.**  The mailbox cache is still the in-memory
+store: messages do not survive a restart, there is no search index, no status
+history, no outbox and no multi-instance sharing.  Authentication does not
+depend on it -- the identity tables are real rows in the deployment database --
+and the mailbox storage layer will join the same database and schema when it
+lands.
 
 ## License
 

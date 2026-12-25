@@ -32,17 +32,22 @@ issued token in the same read.  ``metadata()`` is ``None``, so the RFC 9728
 document is a 404: this deployment issues its own credentials and there is no
 authorization server to discover.
 
-The identity tables are **not** created by this application: the mailbox store
-is still in memory, so the application has no database to hold them.  The
-library's declaration of which tables exist is exposed here
-(:class:`LocalIdentitySchema`) so the mailbox storage layer can apply the same
-named queries when it lands; tests apply them to a real, throwaway SQLite
-database.  A deployment that cannot provide the identity connection refuses to
-start instead of inventing an in-process token table.
+The identity tables live in the deployment's **own** database
+(``<BRAND>_MAIL_DB_*``, PostgreSQL in a deployment, SQLite in tests), in the
+schema the deployment names (``mail`` by default).  They are the library's
+declarations, applied through :class:`LocalIdentitySchema` -- the same named
+queries a deployment step would run -- with the schema qualifying every table
+*and* every foreign key it references.  The database is opened and the tables
+are created idempotently in the ASGI lifespan's startup
+(:class:`LocalIdentityLifespan`), so a malformed or unreachable identity
+database fails startup with an explicit error instead of surfacing on the first
+request.  The mailbox cache is still in memory; authentication does not depend
+on it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
@@ -51,6 +56,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from rhosocial.activerecord.backend.expression import CreateSchemaStatement
+from rhosocial.activerecord.backend.expression.objects import Schema
+from rhosocial.activerecord.backend.named_expression import resolve_named_expression
+from rhosocial.activerecord.backend.options import ExecutionOptions
+from rhosocial.activerecord.backend.schema import StatementType
 from rhosocial.activerecord.connection.pool import AsyncBackendPool, PoolConfig
 from rhosocial.user.ddl.queries import NamedStatements
 from rhosocial.user.identity.models import AsyncUser
@@ -73,6 +83,7 @@ from rhosocial.user.identity.web import (
 
 from rhosocial.email_tracker.adapters.mcp.config import (
     IdentitySystem,
+    MailDatabaseSettings,
     MailServerSettings,
 )
 from rhosocial.email_tracker.adapters.mcp.surface import Receive, Send
@@ -83,11 +94,13 @@ __all__ = [
     "IDENTITY_MODELS",
     "LocalIdentity",
     "LocalIdentityDatabase",
+    "LocalIdentityLifespan",
     "LocalIdentitySchema",
     "LocalIdentityScope",
     "LocalIdentitySessionGate",
     "PathBranch",
     "SessionCookie",
+    "create_identity_schema",
 ]
 
 #: The library models the standalone identity reads -- exactly these.
@@ -105,19 +118,54 @@ IDENTITY_MODELS: tuple[Any, ...] = (
 )
 
 
+def create_identity_schema(dialect: Any, schema: str) -> CreateSchemaStatement:
+    """Named query: ``CREATE SCHEMA IF NOT EXISTS`` for the deployment's schema.
+
+    A named query is the framework's one allowed module-level function form:
+    the provisioning plan names it by dotted path, exactly like the library's
+    table queries, and a backend CLI can resolve it.
+    """
+    return CreateSchemaStatement(dialect, Schema(dialect, schema), if_not_exists=True)
+
+
 class LocalIdentityDatabase:
-    """A deployment's pooled connection to its identity tables.
+    """A deployment's pooled connection to its own database.
 
     The pool is what makes one credential check cost one connection and lets
     concurrent requests keep their own: the acquired backend is published on
     the framework's ``ContextVar``, which the identity models read, so nothing
-    here mutates a model class attribute.  The tables belong to the mailbox
-    storage layer (not present yet); this object only opens connections to
-    them.
+    here mutates a model class attribute.
+
+    Two ways in:
+
+    * :meth:`from_settings` is what a deployment uses: the PostgreSQL
+      coordinates come from ``<BRAND>_MAIL_DB_*`` and the pool is opened lazily
+      by :meth:`start` in the ASGI lifespan's startup, which also provisions
+      the identity tables.
+    * :meth:`open` is for a process that already has a factory (the tests hand
+      it an SQLite backend); it creates the pool immediately, and :meth:`start`
+      still provisions.
+
+    ``start`` is idempotent, so a test that prepared the database and an
+    application that opens it in its lifespan can share one instance.
     """
 
-    def __init__(self, pool: AsyncBackendPool) -> None:
+    def __init__(
+        self,
+        *,
+        pool: AsyncBackendPool | None = None,
+        settings: MailDatabaseSettings | None = None,
+        schema: str | None = None,
+    ) -> None:
+        if (pool is None) == (settings is None):
+            raise ValueError("a local identity database is built from a pool or from settings")
         self._pool = pool
+        self._settings = settings
+        self._schema = settings.schema_name if settings is not None else schema
+        self._owns_lifecycle = settings is not None
+        self._started = False
+        self._closed = False
+        self._start_lock = asyncio.Lock()
 
     @classmethod
     async def open(
@@ -126,8 +174,9 @@ class LocalIdentityDatabase:
         *,
         min_size: int,
         max_size: int,
+        schema: str | None = None,
     ) -> LocalIdentityDatabase:
-        """Build and warm the pool this process will use."""
+        """Build and warm the pool from a caller-supplied backend factory."""
         pool = await AsyncBackendPool.create(
             PoolConfig(
                 min_size=min_size,
@@ -135,46 +184,156 @@ class LocalIdentityDatabase:
                 backend_factory=backend_factory,
             )
         )
-        return cls(pool)
+        return cls(pool=pool, schema=schema)
+
+    @classmethod
+    def from_settings(cls, settings: MailDatabaseSettings) -> LocalIdentityDatabase:
+        """The deployment's own PostgreSQL database, not yet opened."""
+        return cls(settings=settings)
 
     @property
-    def pool(self) -> AsyncBackendPool:
-        """The underlying pool (readiness probes and tests reach it)."""
+    def pool(self) -> AsyncBackendPool | None:
+        """The underlying pool, once :meth:`start` created it (tests reach it)."""
         return self._pool
+
+    @property
+    def schema(self) -> str | None:
+        """The schema every identity statement is qualified with, when the dialect has one."""
+        return self._schema
+
+    @property
+    def owns_lifecycle(self) -> bool:
+        """Whether this object opened its own pool, and must close it.
+
+        The application owns the pool it built from ``<BRAND>_MAIL_DB_*``; a
+        pool handed in by an embedding (tests, another process holding the
+        connection) is the caller's to close, and the app must not pull it out
+        from under them when its own lifespan ends.
+        """
+        return self._owns_lifecycle
+
+    async def start(self) -> None:
+        """Open the pool (when needed) and make the identity tables exist.
+
+        Called from the ASGI lifespan's startup.  Idempotent: a second call is
+        a no-op, and provisioning itself is re-runnable (``IF NOT EXISTS`` on
+        the schema, tables and indexes), so a restarted process or a replica
+        joining a live deployment does not fail on already-created objects.
+        """
+        async with self._start_lock:
+            if self._started:
+                return
+            if self._pool is None:
+                if self._settings is None:  # defensive: the constructor guarantees one
+                    raise RuntimeError("the identity database has neither a pool nor settings")
+                self._pool = await AsyncBackendPool.create(
+                    PoolConfig(
+                        min_size=self._settings.pool_min,
+                        max_size=self._settings.pool_max,
+                        backend_factory=self.backend_factory,
+                    )
+                )
+            await self.provision()
+            self._started = True
+
+    def backend_factory(self) -> Any:
+        """A fresh PostgreSQL backend for one pooled connection."""
+        from rhosocial.activerecord.backend.impl.postgres.backend import (
+            AsyncPostgresBackend,
+        )
+
+        if self._settings is None:  # defensive: only the settings path needs a factory
+            raise RuntimeError("the identity database has no PostgreSQL settings")
+        return AsyncPostgresBackend(connection_config=self._settings.connection_config())
+
+    async def provision(self) -> None:
+        """Apply the identity plan to the deployment's schema, idempotently."""
+        pool = self._pool
+        if pool is None:
+            raise RuntimeError("the identity database must be started before it is provisioned")
+        async with pool.connection() as backend:
+            options = ExecutionOptions(stmt_type=StatementType.DDL)
+            for path, params in LocalIdentitySchema.steps(backend.dialect, schema=self._schema):
+                statement = resolve_named_expression(path, backend.dialect, params)
+                sql, binds = statement.to_sql()
+                await backend.execute(sql, binds, options=options)
+        log.info(
+            "identity schema ready: schema=%s tables=%s",
+            self._schema or "(dialect default)",
+            ", ".join(LocalIdentitySchema.TABLES),
+        )
 
     def connection(self) -> AbstractAsyncContextManager[Any]:
         """One pooled connection for the duration of one unit of work."""
+        if self._pool is None:
+            raise RuntimeError("the identity database is not started; open it in the ASGI lifespan")
         return self._pool.connection()
 
     async def close(self) -> None:
-        """Close the pool and every connection it holds."""
-        await self._pool.close()
+        """Close the pool and every connection it holds (idempotent).
+
+        Only the owner closes: an injected pool stays the caller's, and the
+        application's lifespan therefore calls :attr:`owns_lifecycle` first.
+        """
+        if self._pool is None or self._closed:
+            return
+        self._closed = True
+        self._started = False
+        pool = self._pool
+        self._pool = None
+        await pool.close()
 
 
 class LocalIdentitySchema:
     """Which identity tables this deployment owns, as the library's named queries.
 
     There is no second schema definition: the tables are the registered library
-    models, and every statement is the library's ``NamedStatements.create_steps``
-    rendered on the deployment dialect with the deployment schema -- which
-    qualifies the table *and every table its foreign keys reference*, so a
-    reference cannot bind to another schema through ``search_path``.
+    models, and every statement is the library's named query rendered on the
+    deployment dialect.  The schema qualifies the table **and every table its
+    foreign keys reference**, so a reference cannot bind to another application's
+    ``users`` table through ``search_path``; a dialect without a schema namespace
+    (SQLite, which the tests run on) would refuse a qualified name, so there the
+    name stays unqualified and the database itself is the namespace.
 
-    **Nothing here runs at application startup.**  The mailbox storage layer
-    owns provisioning; until it exists this class is the single place a future
-    deployment step (or a test) reads the statements from.
+    Every table and index statement is requested with ``IF NOT EXISTS``: this
+    plan is re-runnable, which is what lets startup provisioning run on every
+    boot and on more than one replica.  The schema statement is emitted only on
+    a dialect that has schemas.
     """
 
     TABLES: tuple[str, ...] = tuple(model.table_name() for model in IDENTITY_MODELS)
+    INDEXES: tuple[tuple[str, str], ...] = (
+        ("user_infos", "idx_user_infos_status"),
+        ("local_tokens", "idx_local_tokens_user"),
+    )
+    SCHEMA_QUERY = f"{__name__}.create_identity_schema"
+
+    @classmethod
+    def qualification(cls, dialect: Any, schema: str | None) -> str | None:
+        """The schema *dialect* can qualify names with, or ``None``."""
+        if schema is None or not dialect.supports_schema():
+            return None
+        return schema
 
     @classmethod
     def steps(
         cls, dialect: Any, *, schema: str | None = None
     ) -> tuple[tuple[str, dict[str, Any]], ...]:
-        """``((named query path, parameters), ...)`` for every identity table."""
+        """``((named query path, parameters), ...)`` in provisioning order."""
+        qualified = cls.qualification(dialect, schema)
         steps: list[tuple[str, dict[str, Any]]] = []
+        if qualified is not None:
+            steps.append((cls.SCHEMA_QUERY, {"schema": qualified}))
         for table in cls.TABLES:
-            steps.extend(NamedStatements.create_steps(table, dialect, schema=schema))
+            params: dict[str, Any] = {"table": table, "if_not_exists": True}
+            if qualified is not None:
+                params["schema"] = qualified
+            steps.append((NamedStatements.CREATE_TABLE, params))
+        for table, index in cls.INDEXES:
+            params = {"table": table, "index": index, "if_not_exists": True}
+            if qualified is not None:
+                params["schema"] = qualified
+            steps.append((NamedStatements.CREATE_INDEX, params))
         return tuple(steps)
 
 
@@ -367,6 +526,77 @@ class LocalIdentityScope:
             return
         async with self._database.connection():
             await self._app(scope, receive, send)
+
+
+class LocalIdentityLifespan:
+    """Open the identity database during startup, and compose the app's lifespan.
+
+    The pool is created and the identity tables are provisioned before the
+    server announces itself ready, so an unreachable database or a role that
+    cannot create the schema fails startup with an explicit message instead of
+    surfacing as a 500 on the first sign-in.  The wrapped application (the MCP
+    endpoint) has its own lifespan -- the SDK's session manager starts there --
+    and Starlette runs no sub-application lifespan on its own, so this object
+    drives the inner protocol while keeping the turn-taking of a single ASGI
+    lifespan.
+
+    Non-lifespan scopes are delegated untouched: this layer owns startup only.
+    """
+
+    def __init__(self, app: Any, database: LocalIdentityDatabase) -> None:
+        self._app = app
+        self._database = database
+
+    async def __call__(self, scope: dict[str, Any], receive: Receive, send: Send) -> None:
+        if scope.get("type") != "lifespan":
+            await self._app(scope, receive, send)
+            return
+        to_app: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue()
+        from_app: asyncio.Queue[Mapping[str, Any]] = asyncio.Queue()
+
+        async def inner_receive() -> Mapping[str, Any]:
+            return await to_app.get()
+
+        async def inner_send(message: Mapping[str, Any]) -> None:
+            await from_app.put(message)
+
+        task = asyncio.create_task(self._app(scope, inner_receive, inner_send))
+        try:
+            startup = await receive()
+            await to_app.put(startup)
+            answered = await from_app.get()
+            if answered.get("type") == "lifespan.startup.failed":
+                await send(answered)
+                return
+            try:
+                await self._database.start()
+            except Exception as error:  # noqa: BLE001 - reported as a startup failure
+                log.exception("the identity database could not be opened")
+                if self._database.owns_lifecycle:
+                    await self._database.close()
+                await send(
+                    {
+                        "type": "lifespan.startup.failed",
+                        "message": f"identity database unavailable: {error}",
+                    }
+                )
+                await to_app.put({"type": "lifespan.shutdown"})
+                await from_app.get()
+                return
+            await send({"type": "lifespan.startup.complete"})
+            shutdown = await receive()
+            await to_app.put(shutdown)
+            answered = await from_app.get()
+            if self._database.owns_lifecycle:
+                await self._database.close()
+            await send(answered)
+        finally:
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - the lifespan answer already carries it
+                log.debug("the wrapped application's lifespan ended abnormally", exc_info=True)
 
 
 class LocalIdentitySessionGate:
