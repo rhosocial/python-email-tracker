@@ -2,8 +2,8 @@
 
 """Static bearer-token verification for the mailbox MCP surface.
 
-This is the ``local`` identity system (``EMAIL_TRACKER_IDENTITY_SYSTEM=local``):
-the operator configures one token (from ``EMAIL_TRACKER_TOKEN`` or a file), and
+This is the ``local`` identity system (``<BRAND>_MAIL_IDENTITY_SYSTEM=local``):
+the operator configures one token (from ``<BRAND>_MAIL_TOKEN`` or a file), and
 it acts as a single principal carrying the configured scopes.  It satisfies the
 two interfaces the MCP path needs at once:
 

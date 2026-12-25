@@ -175,7 +175,7 @@ class TestAgentplaneSettings:
         assert str(auth.resource_server_url).rstrip("/") == f"{Deployments.PUBLIC_URL}/mcp"
 
     def test_a_local_deployment_still_needs_the_static_token(self) -> None:
-        with pytest.raises(ValidationError, match="EMAIL_TRACKER_TOKEN"):
+        with pytest.raises(ValidationError, match="bearer token"):
             MailServerSettings()
 
     def test_local_mode_keeps_its_own_coordinates(self) -> None:

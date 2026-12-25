@@ -131,7 +131,7 @@ Mailbox access for coding agents, over one mailbox store.
             # Unreachable: the settings refuse local mode without a token.  A
             # naked attribute access here would be a crash with no explanation.
             raise ConfigurationError(
-                "EMAIL_TRACKER_TOKEN or EMAIL_TRACKER_TOKEN_FILE is required: "
+                "a bearer token (TOKEN or TOKEN_FILE) is required: "
                 "the local identity system has no other credential"
             )
         return StaticBearerCredentialSource(

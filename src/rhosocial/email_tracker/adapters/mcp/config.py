@@ -2,18 +2,20 @@
 
 """Runtime configuration of the mailbox MCP surface.
 
-Everything is read from ``EMAIL_TRACKER_*`` environment variables through one
-typed model, so a malformed port or an unknown scope fails at startup with a
-message naming the variable -- not on the first request.  The ``.env`` file
-convention of the sibling services is deliberately not copied: nothing here
-loads a file behind the operator's back, and a deployment passes its
-environment explicitly.
+Everything is read from the branded ``<BRAND>_MAIL_*`` environment namespace
+through one typed model, so a malformed port or an unknown scope fails at
+startup with a message naming the variable -- not on the first request.  The
+brand is not compiled in: ``APP_BRAND`` (default ``RHOSOCIAL``) is read once
+by :class:`EnvironmentTable`, and every other name is composed from it.  The
+``.env`` file convention of the sibling services is deliberately not copied:
+nothing here loads a file behind the operator's back, and a deployment passes
+its environment explicitly.
 
 One deployment selects exactly one identity system for its whole lifetime,
-through ``EMAIL_TRACKER_IDENTITY_SYSTEM``:
+through ``<BRAND>_MAIL_IDENTITY_SYSTEM``:
 
 ``local``
-    One operator bearer token (``EMAIL_TRACKER_TOKEN`` or a file).  This is
+    One operator bearer token (``<BRAND>_MAIL_TOKEN`` or a file).  This is
     the default and needs no central issuer.
 
 ``agentplane``
@@ -23,10 +25,14 @@ through ``EMAIL_TRACKER_IDENTITY_SYSTEM``:
 A process that could reach both would let a request pick its identity
 system, so the selector is validated once, here, and neither branch reads the
 other system's coordinates.
+
+The pre-brand names (``EMAIL_TRACKER_<FIELD>``) are still accepted for one
+release as an alias of every key: see :class:`EnvironmentTable`.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections.abc import Mapping
@@ -46,31 +52,87 @@ from rhosocial.agentplane.errors import ConfigurationError
 
 from rhosocial.email_tracker.adapters.mcp.scopes import APP_ID, SCOPES
 
+log = logging.getLogger(__name__)
+
 
 class EnvironmentTable:
-    """Typed reads from one environment-variable namespace."""
+    """Typed reads from one branded environment-variable namespace.
 
-    def __init__(self, values: Mapping[str, str], prefix: str = "EMAIL_TRACKER") -> None:
+    The names are owned by the platform (rule 5 of the configuration policy):
+    every variable is ``<BRAND>_MAIL_<FIELD>``, and ``<BRAND>`` is not
+    compiled in.  It is the one bootstrap variable ``APP_BRAND`` (default
+    ``RHOSOCIAL``), read once when the table is built; every other name is
+    composed from it, so a deployment running as ``ACME`` names
+    ``ACME_MAIL_TOKEN`` without patching code.  A brand is deployment-wide:
+    every service must see the same ``APP_BRAND``, or the names stop matching.
+
+    The pre-brand names (``EMAIL_TRACKER_<FIELD>``) remain readable for one
+    release as an alias of every key.  The branded name always wins; a value
+    that came from the alias is reported at WARNING so the operator knows to
+    rename it before the alias is retired.
+    """
+
+    APP = APP_ID.upper()
+    """The application segment of every name this table composes."""
+
+    BRAND_VARIABLE = "APP_BRAND"
+    """The one bootstrap variable: where the brand comes from."""
+
+    DEFAULT_BRAND = "RHOSOCIAL"
+    """The brand a deployment gets when it says nothing."""
+
+    LEGACY_PREFIX = "EMAIL_TRACKER"
+    """The pre-brand namespace, still read as an alias for one release."""
+
+    def __init__(self, values: Mapping[str, str]) -> None:
         self.values = values
-        self.prefix = prefix.rstrip("_").upper()
+        self.brand = (values.get(self.BRAND_VARIABLE) or "").strip() or self.DEFAULT_BRAND
 
     def key(self, name: str) -> str:
-        """The full variable name, e.g. ``EMAIL_TRACKER_BIND_PORT``."""
-        return f"{self.prefix}_{name}"
+        """The branded variable name, e.g. ``RHOSOCIAL_MAIL_BIND_PORT``."""
+        return f"{self.brand}_{self.APP}_{name}"
+
+    def alias(self, name: str) -> str:
+        """The pre-brand name of the same key, accepted for one release."""
+        return f"{self.LEGACY_PREFIX}_{name}"
+
+    def lookup(self, name: str) -> tuple[str, str | None]:
+        """The value of one key, with the variable that supplied it.
+
+        The branded name wins whenever it is set; the alias is consulted only
+        when it is absent or blank.  Every reader goes through here, which is
+        what makes the alias cover every key rather than the ones someone
+        remembered to duplicate.
+        """
+        branded = self.key(name)
+        value = self.values.get(branded)
+        if value:
+            return branded, value
+        legacy = self.alias(name)
+        value = self.values.get(legacy)
+        if value:
+            log.warning(
+                "%s is the pre-brand name of %s; rename it before the alias is retired",
+                legacy,
+                branded,
+            )
+            return legacy, value
+        return branded, None
 
     def text(self, name: str, default: str | None = None) -> str | None:
         """A non-empty string value, or *default*."""
-        return self.values.get(self.key(name)) or default
+        _variable, value = self.lookup(name)
+        return value or default
 
     def integer(self, name: str, default: int) -> int:
         """An integer value; a non-numeric one is a configuration error."""
-        raw = self.text(name)
-        if raw is None:
+        variable, value = self.lookup(name)
+        if value is None:
             return default
         try:
-            return int(raw)
+            return int(value)
         except ValueError as error:
-            raise ConfigurationError(f"{self.key(name)} must be an integer: {raw!r}") from error
+            raise ConfigurationError(f"{variable} must be an integer: {value!r}") from error
 
     def csv(self, name: str) -> tuple[str, ...]:
         """A comma- or semicolon-separated list."""
@@ -89,18 +151,16 @@ class EnvironmentTable:
         exported variable is readable by anything that can read the process
         environment.
         """
-        path = self.text("TOKEN_FILE")
+        variable, path = self.lookup("TOKEN_FILE")
         if path:
             resolved = Path(path).expanduser()
             if not resolved.exists():
-                raise ConfigurationError(
-                    f"{self.key('TOKEN_FILE')} points at a missing file: {resolved}"
-                )
+                raise ConfigurationError(f"{variable} points at a missing file: {resolved}")
             token = resolved.read_text(encoding="utf-8").strip()
             if not token:
-                raise ConfigurationError(f"{self.key('TOKEN_FILE')} is empty: {resolved}")
+                raise ConfigurationError(f"{variable} is empty: {resolved}")
             return SecretStr(token)
-        inline = self.text("TOKEN")
+        variable, inline = self.lookup("TOKEN")
         if not inline:
             raise ConfigurationError(
                 f"{self.key('TOKEN')} or {self.key('TOKEN_FILE')} is required: "
@@ -129,7 +189,7 @@ class IdentitySystem(str, Enum):
                 return member
         allowed = ", ".join(member.value for member in cls)
         raise ConfigurationError(
-            f"EMAIL_TRACKER_IDENTITY_SYSTEM={value!r} is not a registered identity "
+            f"IDENTITY_SYSTEM={value!r} is not a registered identity "
             f"system; choose one of: {allowed}"
         )
 
@@ -163,12 +223,10 @@ class IdentityOAuthSettings(BaseModel):
         text = value.strip().rstrip("/")
         parts = urlsplit(text)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
-            raise ValueError(
-                f"EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER must be an absolute URL: {value!r}"
-            )
+            raise ValueError(f"IDENTITY_OAUTH_ISSUER must be an absolute URL: {value!r}")
         if parts.scheme != "https" and not cls.is_loopback(parts.hostname):
             raise ValueError(
-                "EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER must be https; "
+                "IDENTITY_OAUTH_ISSUER must be https; "
                 "http is only accepted for localhost/127.0.0.1"
             )
         return text
@@ -179,7 +237,7 @@ class IdentityOAuthSettings(BaseModel):
         """The audience is the application id, never blank."""
         text = value.strip()
         if not text:
-            raise ValueError("EMAIL_TRACKER_IDENTITY_OAUTH_AUDIENCE must not be blank")
+            raise ValueError("IDENTITY_OAUTH_AUDIENCE must not be blank")
         return text
 
     @field_validator("jwks_uri", "resource")
@@ -243,7 +301,7 @@ class MailServerSettings(BaseModel):
         if value is None:
             return None
         if not value.get_secret_value().strip():
-            raise ValueError("EMAIL_TRACKER_TOKEN must not be blank when it is set")
+            raise ValueError("bearer_token must not be blank when it is set")
         return value
 
     @model_validator(mode="after")
@@ -259,14 +317,13 @@ class MailServerSettings(BaseModel):
         if self.identity_system is IdentitySystem.AGENTPLANE:
             if oauth is None:
                 raise ValueError(
-                    "EMAIL_TRACKER_IDENTITY_OAUTH_ISSUER is required when "
-                    "EMAIL_TRACKER_IDENTITY_SYSTEM=agentplane"
+                    "IDENTITY_OAUTH_ISSUER is required when IDENTITY_SYSTEM=agentplane"
                 )
             return self
         if self.bearer_token is None:
             raise ValueError(
-                "EMAIL_TRACKER_TOKEN or EMAIL_TRACKER_TOKEN_FILE is required: the "
-                "MCP surface refuses to start without a bearer credential"
+                "a bearer token (TOKEN or TOKEN_FILE) is required: the MCP surface "
+                "refuses to start without a bearer credential"
             )
         return self
 
@@ -346,11 +403,14 @@ class MailServerSettings(BaseModel):
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> MailServerSettings:
-        """Read the settings from ``EMAIL_TRACKER_*`` variables.
+        """Read the settings from the branded ``<BRAND>_MAIL_*`` variables.
 
-        The static token is read **only** in ``local`` mode; under
-        ``agentplane`` the branch returns ``None`` without touching the
-        variable, which is what makes ``EMAIL_TRACKER_TOKEN`` genuinely
+        The brand comes from ``APP_BRAND`` inside *environ* (default
+        ``RHOSOCIAL``), so an ``ACME`` deployment is configured with
+        ``ACME_MAIL_*`` names; the pre-brand ``EMAIL_TRACKER_*`` names are
+        still read for one release.  The static token is read **only** in
+        ``local`` mode; under ``agentplane`` the branch returns ``None``
+        without touching the variable, which is what makes the token genuinely
         optional rather than "required but ignored".
         """
         env = EnvironmentTable(environ if environ is not None else os.environ)
