@@ -1,0 +1,18 @@
+<!doctype html>
+{# src/rhosocial/email_tracker/adapters/web/templates/base.html #}
+<html lang="{{ locale }}" dir="{{ direction }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{{ page_title }}{% endblock %}</title>
+    <link rel="stylesheet" href="/static/webui/tokens.css">
+    <link rel="stylesheet" href="/static/webui/base.css">
+  </head>
+  <body>
+    <main class="stack">
+      <h1>{% block heading %}{{ page_title }}{% endblock %}</h1>
+      {% block subtitle %}{% endblock %}
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>

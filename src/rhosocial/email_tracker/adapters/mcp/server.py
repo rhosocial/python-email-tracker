@@ -76,6 +76,7 @@ from rhosocial.email_tracker.adapters.mcp.scopes import SCOPES, TOOL_SCOPES
 from rhosocial.email_tracker.adapters.mcp.service import AsyncMailboxService
 from rhosocial.email_tracker.adapters.mcp.surface import MailSurface
 from rhosocial.email_tracker.adapters.mcp.tools import AsyncMailboxToolCatalog
+from rhosocial.email_tracker.adapters.web.permissions import build_permissions_web_app
 from rhosocial.email_tracker.core.mailbox.memory import AsyncInMemoryMailboxStore
 from rhosocial.email_tracker.core.mailbox.store import AsyncMailboxStore
 
@@ -234,6 +235,22 @@ Mailbox access for coding agents, over one mailbox store.
         self.catalog.register(server)
         return server
 
+    def build_permissions_app(self) -> Any:
+        """The read-only permissions declaration page.
+
+        Access rule (shown on the page and in AGENTS.md): any signed-in
+        session. No admin/operator scope exists in this service, so no
+        scope is invented. In local mode the session is established by the
+        built-in login surface; in agentplane mode this service does not
+        issue a browser session (documented gap), so the page returns 401.
+        """
+        login_url = self.identity.login_path if self.identity is not None else ""
+        return build_permissions_web_app(
+            manifest=self.manifest,
+            login_url=login_url,
+            identity_system=self.settings.identity_system.value,
+        )
+
     def build_asgi_app(self) -> Any:
         """Wrap the MCP endpoint in the library layers and the mail surface."""
         inner = build_mcp_app(
@@ -248,15 +265,23 @@ Mailbox access for coding agents, over one mailbox store.
             ),
             host=self.settings.bind_host,
         )
+        permissions = self.build_permissions_app()
         if self.identity is None:
+            # agentplane mode: no browser session is issued by this service.
+            # Mount the page; it will answer 401 (access rule = signed-in session).
+            inner = PathBranch({"/admin/permissions": permissions}, inner)
             return MailSurface(inner, self.manifest, self.store)
-        surface = MailSurface(self.build_identity_routes(inner), self.manifest, self.store)
+        surface = MailSurface(
+            self.build_identity_routes(inner, permissions),
+            self.manifest,
+            self.store,
+        )
         return LocalIdentityLifespan(surface, self.identity.database)
 
-    def build_identity_routes(self, inner: Any) -> Any:
-        """Serve the sign-in form and its assets beside the MCP endpoint.
+    def build_identity_routes(self, inner: Any, permissions: Any = None) -> Any:
+        """Serve the sign-in form, assets and admin page beside the MCP endpoint.
 
-        Three ASGI objects, in order of what they add:
+        ASGI objects, in order of what they add:
 
         * :class:`PathBranch` sends ``/static/webui`` to the sign-in app without
           a database connection (stylesheets need none);
@@ -264,8 +289,9 @@ Mailbox access for coding agents, over one mailbox store.
           around every remaining request, so the seams, the session verifier and
           the token verifier all read through one connection;
         * :class:`LocalIdentitySessionGate` verifies the signed cookie once per
-          request and publishes it for the pages that will exist later -- there
-          are no application pages today, and none are invented here.
+          request and publishes it for the browser pages;
+        * a :class:`PathBranch` routes ``/auth/*`` to the library sign-in
+          surface and ``/admin/permissions`` to the read-only declaration page.
 
         ``/auth/login`` and ``/auth/logout`` are the library's routes; everything
         else falls through to the MCP app untouched.
@@ -273,7 +299,10 @@ Mailbox access for coding agents, over one mailbox store.
         identity = self.identity
         if identity is None:  # defensive: only local mode reaches this method
             return inner
-        auth = PathBranch({identity.AUTH_PREFIX: identity.app}, inner)
+        routes: dict[str, Any] = {identity.AUTH_PREFIX: identity.app}
+        if permissions is not None:
+            routes["/admin/permissions"] = permissions
+        auth = PathBranch(routes, inner)
         gated = LocalIdentitySessionGate(auth, identity)
         scoped = LocalIdentityScope(gated, identity.database)
         return PathBranch({identity.ASSET_PREFIX: identity.app}, scoped)

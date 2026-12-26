@@ -1,0 +1,80 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: rhosocial-email-tracker\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Permissions"
+msgstr "Permisos"
+
+msgid "What this application can be asked to do, and what each permission means. The same table is published machine-readably in the application manifest."
+msgstr "Lo que se puede pedir a esta aplicaci?n y qu? significa cada permiso. La misma tabla se publica en forma legible por m?quina en el manifiesto de la aplicaci?n."
+
+msgid "This application"
+msgstr "Esta aplicaci?n"
+
+msgid "Base URL"
+msgstr "URL base"
+
+msgid "Access rule"
+msgstr "Regla de acceso"
+
+msgid "Scopes"
+msgstr "?mbitos"
+
+msgid "Scope"
+msgstr "?mbito"
+
+msgid "What it allows"
+msgstr "Qu? permite"
+
+msgid "Suggested holder"
+msgstr "Titular sugerido"
+
+msgid "Risk"
+msgstr "Riesgo"
+
+msgid "Enforced on"
+msgstr "Se aplica a"
+
+msgid "Related systems"
+msgstr "Sistemas relacionados"
+
+msgid "No related systems are configured."
+msgstr "No hay sistemas relacionados configurados."
+
+msgid "Other applications"
+msgstr "Otras aplicaciones"
+
+msgid "Not enumerated by this application"
+msgstr "No enumerado por esta aplicaci?n"
+
+msgid "This page requires an authenticated browser session."
+msgstr "Esta p?gina requiere una sesi?n de navegador autenticada."
+
+msgid "Identity system"
+msgstr "Sistema de identidad"
+
+msgid "Sign-in"
+msgstr "Inicio de sesi?n"
+
+msgid "MCP endpoint"
+msgstr "Punto de conexi?n MCP"
+
+msgid "Manifest"
+msgstr "Manifiesto"
+
+msgid "user"
+msgstr "usuario"
+
+msgid "operator"
+msgstr "operador"
+
+msgid "low"
+msgstr "bajo"
+
+msgid "medium"
+msgstr "medio"
+
+msgid "high"
+msgstr "alto"

@@ -1,0 +1,80 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: rhosocial-email-tracker\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Permissions"
+msgstr "Autorisations"
+
+msgid "What this application can be asked to do, and what each permission means. The same table is published machine-readably in the application manifest."
+msgstr "Ce que cette application peut ?tre invit?e ? faire, et ce que signifie chaque autorisation. Le m?me tableau est publi? sous forme lisible par machine dans le manifeste de l'application."
+
+msgid "This application"
+msgstr "Cette application"
+
+msgid "Base URL"
+msgstr "URL de base"
+
+msgid "Access rule"
+msgstr "R?gle d'acc?s"
+
+msgid "Scopes"
+msgstr "Port?es"
+
+msgid "Scope"
+msgstr "Port?e"
+
+msgid "What it allows"
+msgstr "Ce que cela permet"
+
+msgid "Suggested holder"
+msgstr "D?tenteur sugg?r?"
+
+msgid "Risk"
+msgstr "Risque"
+
+msgid "Enforced on"
+msgstr "Appliqu? ?"
+
+msgid "Related systems"
+msgstr "Syst?mes associ?s"
+
+msgid "No related systems are configured."
+msgstr "Aucun syst?me associ? n'est configur?."
+
+msgid "Other applications"
+msgstr "Autres applications"
+
+msgid "Not enumerated by this application"
+msgstr "Non ?num?r? par cette application"
+
+msgid "This page requires an authenticated browser session."
+msgstr "Cette page n?cessite une session de navigateur authentifi?e."
+
+msgid "Identity system"
+msgstr "Syst?me d'identit?"
+
+msgid "Sign-in"
+msgstr "Connexion"
+
+msgid "MCP endpoint"
+msgstr "Point de terminaison MCP"
+
+msgid "Manifest"
+msgstr "Manifeste"
+
+msgid "user"
+msgstr "utilisateur"
+
+msgid "operator"
+msgstr "op?rateur"
+
+msgid "low"
+msgstr "faible"
+
+msgid "medium"
+msgstr "moyen"
+
+msgid "high"
+msgstr "?lev?"

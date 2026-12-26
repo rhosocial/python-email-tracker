@@ -12,6 +12,12 @@ The model mirrors the platform contract but is declared here rather than
 imported from ``rhosocial.agentplane.registry``: the manifest endpoint is served
 by this adapter, not by the MCP shell, so the document stays a local model.
 Field names and validation follow the published contract, and a test pins them.
+
+Permission labels (machine-readable) are declared here in the six UN working
+languages. The human-readable declaration (what each scope allows, who should
+hold it, risk, enforcement) lives in :mod:`.catalog` and is rendered by the
+``/admin/permissions`` page. Both are derived from the same ``SCOPES`` /
+``TOOL_SCOPES`` vocabulary.
 """
 
 from __future__ import annotations
@@ -161,6 +167,40 @@ class AppManifestDocument(ManifestModel):
                 raise ValueError(f"permission {permission.name!r} is outside {app_id!r}")
         return value
 
+    def permission_label(self, scope: str) -> dict[str, str]:
+        """The translated label for *scope*, or the scope name when unknown."""
+        for permission in self.permissions:
+            if permission.name == scope:
+                return dict(permission.label)
+        return {"en": scope}
+
+    def label_for_locale(self, scope: str, locale: str) -> str:
+        """One locale's label, falling back across zh_CN/zh-CN then to English."""
+        labels = self.permission_label(scope)
+        value = labels.get(locale)
+        if value:
+            return value
+        alt = locale.replace("-", "_") if "-" in locale else locale.replace("_", "-")
+        value = labels.get(alt)
+        if value:
+            return value
+        return labels.get("en", scope)
+
+    def related_systems(self, *, login_url: str = "", identity_system: str = "") -> dict[str, str]:
+        """Non-secret deployment coordinates shown on the permissions page."""
+        related: dict[str, str] = {}
+        if identity_system:
+            related["Identity system"] = identity_system
+        if login_url:
+            related["Sign-in"] = login_url
+        mcp = self.entry_points.get("mcp", "")
+        if mcp:
+            related["MCP endpoint"] = mcp
+        manifest = self.entry_points.get("manifest", "")
+        if manifest:
+            related["Manifest"] = manifest
+        return related
+
 
 class MailManifestBuilder:
     """Build this service's :class:`AppManifestDocument` from its settings."""
@@ -171,14 +211,23 @@ class MailManifestBuilder:
     LANGUAGES = ("en", "zh-CN", "ar", "fr", "ru", "es")
     DEFAULT_LANGUAGE = "en"
     BINDING = "service_token"
-    PERMISSION_LABELS = {
+    # Machine-readable labels for each scope (six UN working languages).
+    PERMISSION_LABELS: dict[str, dict[str, str]] = {
         MESSAGE_READ: {
             "en": "Read messages",
-            "zh_CN": "读取邮件",
+            "zh_CN": "????",
+            "ar": "????? ???????",
+            "fr": "Lire les messages",
+            "ru": "?????? ?????????",
+            "es": "Leer mensajes",
         },
         MESSAGE_WRITE: {
             "en": "Append and delete messages",
-            "zh_CN": "追加与删除邮件",
+            "zh_CN": "???????",
+            "ar": "????? ??????? ??????",
+            "fr": "Ajouter et supprimer des messages",
+            "ru": "?????????? ? ???????? ?????????",
+            "es": "Agregar y eliminar mensajes",
         },
     }
 
@@ -190,7 +239,7 @@ class MailManifestBuilder:
         return tuple(
             PermissionView(
                 name=scope,
-                label=self.PERMISSION_LABELS.get(scope, {"en": scope, "zh_CN": scope}),
+                label=self.PERMISSION_LABELS.get(scope, {"en": scope}),
             )
             for scope in SCOPES
         )
@@ -210,7 +259,10 @@ class MailManifestBuilder:
 
     def entry_points(self) -> dict[str, str]:
         """The ends this deployment can name."""
-        return {"mcp": self.settings.mcp_url}
+        return {
+            "mcp": self.settings.mcp_url,
+            "manifest": f"{self.settings.public_url}/.well-known/agent-app.json",
+        }
 
     def health(self) -> dict[str, str]:
         """The probe URLs, on the same host as the MCP end."""

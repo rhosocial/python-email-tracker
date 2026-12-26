@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{# src/rhosocial/email_tracker/adapters/web/templates/permissions_denied.html #}
+
+{% block title %}{{ gettext("Permissions") }}{% endblock %}
+{% block heading %}{{ gettext("Permissions") }}{% endblock %}
+
+{% block content %}
+<section class="card">
+  <p>{{ gettext("This page requires an authenticated browser session.") }}</p>
+  <p class="muted">{{ gettext("Access rule") }}: <code>{{ access_rule }}</code></p>
+  <p class="muted">{{ access_rule_detail }}</p>
+</section>
+{% endblock %}

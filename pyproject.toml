@@ -27,12 +27,13 @@ classifiers = [
 ]
 
 dependencies = [
-    "rhosocial-activerecord",
+    # Core/activerecord backends track feature/backend-suggestions during development.
+    "rhosocial-activerecord @ git+https://github.com/rhosocial/python-activerecord.git@feature/backend-suggestions",
     # The library is a single repo: provider modules live inside it. The
     # PostgreSQL backend is required because the cache/storage layer targets
     # PostgreSQL (centralized deployment, large volume).
-    "rhosocial-activerecord-postgres",
-    "rhosocial-agentplane[mcp]>=1.0.0.dev1",
+    "rhosocial-activerecord-postgres @ git+https://github.com/rhosocial/python-activerecord-postgres.git@feature/backend-suggestions",
+    "rhosocial-agentplane[mcp] @ git+https://github.com/rhosocial/python-agentplane.git@main",
     # Imported directly by the MCP adapter (MCPServer, AuthSettings,
     # TransportSecuritySettings); a transitive dependency is not a contract.
     "mcp>=2.1.0",
@@ -47,10 +48,10 @@ dependencies = [
     # models, the signed session cookie, the opaque token and the mountable
     # sign-in surface are the library's.  Declared here because the adapter
     # imports them directly; they are not a transitive accident.
-    "rhosocial-user>=1.0.0.dev1",
+    "rhosocial-user @ git+https://github.com/rhosocial/python-user.git@main",
     # The sign-in page's stylesheets come from the shared design system, which
     # ``LocalLoginSurface.mount_assets`` serves from this process.
-    "rhosocial-webui",
+    "rhosocial-webui @ git+https://github.com/rhosocial/python-webui.git@main",
     "babel>=2.12",
 ]
 
@@ -89,6 +90,11 @@ namespaces = true
 # mounts it: an installed deployment must render the form, not 500 on a
 # missing template.
 "rhosocial.email_tracker.adapters.mcp" = ["templates/*.html"]
+# The read-only permissions declaration page and its locale catalogs.
+"rhosocial.email_tracker.adapters.web" = [
+    "templates/*.html",
+    "locales/*/LC_MESSAGES/*.po",
+]
 
 [tool.ruff]
 line-length = 100

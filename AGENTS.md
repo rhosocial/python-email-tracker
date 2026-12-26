@@ -86,9 +86,10 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
   在 `local` 不再作为凭据读取。理由是部署级密钥无法按账号撤销、会跨过用户目录
   继续有效，并会让同一模式存在第二条身份路径。启动时若仍配置该值只打一条
   warning 并忽略；迁移方式是先建用户、再 `rar-user token issue`。
-- **没有应用页面**：本服务今天没有 Web 面。挂载的是库自带的登录页；它继承的
-  base 模板只是满足该页的契约，不引入任何应用页面。会话门（session gate）每次
-  请求校验 cookie 并把结果发布出来，供将来的页面复用；页面本身尚未发明。
+- **Web 管理面（最小）**：本服务没有业务 Web 页面。挂载的是库自带的登录页（/auth/login，
+  local 模式）和一个只读的权限申告页（/admin/permissions）。权限申告页不查库、不读密钥、
+  不回源 console；数据来自与工具/路由同一份 scope 表与 manifest。会话门（session gate）每次
+  请求校验 cookie 并把结果发布出来，供页面复用。
 - **应用自有数据库**：`<BRAND>_MAIL_DB_HOST` / `_DB_PORT` / `_DB_NAME` /
   `_DB_USER` / `_DB_PASSWORD` / `_DB_SCHEMA` / `_DB_POOL_MIN` / `_DB_POOL_MAX`
   （host / name / user 必填；port 默认 5432，schema 默认 `mail`，池默认 1/8）。
@@ -120,6 +121,40 @@ MCP 不参与运维、不接凭据，是结构性约束，不是配置项。
   只接受非对称算法（`HS*` 在查密钥之前就被拒绝），请求路径不回源发行者。
 - 身份永远是令牌的属性：任何 MCP 工具 / REST 字段都不得出现 `user_id` /
   `tenant_id` 一类参数。
+
+## 权限申告（Permission Declaration）
+
+本服务定义了权限（scope），因此同时提供两份同源申告：
+
+1. **机器可读**：/.well-known/agent-app.json（AppManifest）由
+   dapters/mcp/manifest.py 从 scopes.py 的同一份词表生成，供部署工具与
+   console 汇总；禁止手写第二份。
+2. **人类可读**：/admin/permissions 页面（dapters/web/permissions.py）展示本应用
+   id/用途、每条 scope 的允许操作/建议持有人/风险/生效工具、关联系统，以及
+   “本应用不枚举部署中的应用”。页面数据由 scopes.py + catalog.py + manifest
+   同源生成；守护测试见 	ests/adapters/test_permissions_page_static.py。
+
+**同源/守护**：TOOL_SCOPES（执行）→ catalog.py（人类可读声明）→ manifest（机器
+可读标签）→ /admin/permissions 页面（渲染）共用同一张 scope 表；测试断言每条 scope
+有申告、每个工具映射到已申告 scope、申告无孤儿。
+
+**访问规则（/admin/permissions）**：只读、无密钥、页面本身不做 DB 查询、不回源 console。
+本服务没有 admin/operator scope，因此**不发明 *.permissions:read**；有效规则是
+**任意已登录会话（any signed-in session）**。local 模式下由现有 /auth/login 会话
+cookie 认证（未登录浏览器重定向到登录）；agentplane 模式下本服务不签发浏览器会话，
+因此该页面无法经浏览器登录到达（已知缺口），机器可读通道仍为
+/.well-known/agent-app.json。有效规则在页面上展示，并在本文件记录。
+
+**未采用的机制（明确决策）**：
+- 无 delegated / capability-link 机制，也不引入。
+- 无 User Task（HITL 任务交接）：当前没有需要人类在浏览器会话中确认的写操作；MCP 的
+  ppend_message / delete_message 已由 scope-gated bearer 凭据认证。若未来出现真实的
+  人类确认写动作，再按 User Task 规范引入，而不是发明能力链接。
+
+**依赖方向**：兄弟依赖以 git+https direct ref 声明（activerecord/core+postgres 后端
+跟踪 eature/backend-suggestions；agentplane/webui 跟踪 main；python-user 跟踪 main，
+仅因 local 身份模式实际需要而保留）。不添加应用不需要的 
+hosocial-user。
 
 ## 代码规范
 
