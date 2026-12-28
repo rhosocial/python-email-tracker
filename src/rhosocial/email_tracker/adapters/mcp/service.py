@@ -198,7 +198,7 @@ class MailboxService:
         )
         base = self.base_url.rstrip('/') if self.base_url else ''
         url = f"{base}/admin/mail?ticket={delegation.ticket}" if base else f"/admin/mail?ticket={delegation.ticket}"
-        ref = DelegationRefView(ticket=delegation.ticket, url=url, expires_at=delegation.expires_at, scope='manage', resource_type='management', resource_id='mail-admin')
+        ref = DelegationRefView(ticket=delegation.ticket, view_url=url, expires_at=delegation.expires_at, action='manage', resource_type='management', resource_id='mail-admin')
         return ManagementLinkResult(view_ref=ref, actor=actor)
 
     def search_messages(self, query: SearchMessagesInput) -> SearchMessagesResult:
@@ -424,7 +424,7 @@ class AsyncMailboxService:
         )
         base = self.base_url.rstrip('/') if self.base_url else ''
         url = f"{base}/admin/mail?ticket={delegation.ticket}" if base else f"/admin/mail?ticket={delegation.ticket}"
-        ref = DelegationRefView(ticket=delegation.ticket, url=url, expires_at=delegation.expires_at, scope='manage', resource_type='management', resource_id='mail-admin')
+        ref = DelegationRefView(ticket=delegation.ticket, view_url=url, expires_at=delegation.expires_at, action='manage', resource_type='management', resource_id='mail-admin')
         return ManagementLinkResult(view_ref=ref, actor=actor)
 
     async def search_messages(self, query: SearchMessagesInput) -> SearchMessagesResult:
