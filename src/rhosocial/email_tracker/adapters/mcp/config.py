@@ -520,7 +520,8 @@ class MailServerSettings(BaseModel):
         """
         if self.allowed_hosts:
             return list(self.allowed_hosts)
-        return [f"{self.hostname}:*", "localhost:*", "127.0.0.1:*"]
+        host = self.hostname
+        return [host, f"{host}:*", "localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*"]
 
     def effective_allowed_origins(self) -> list[str]:
         """Origin allowlist; an absent Origin header is allowed regardless."""
