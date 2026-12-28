@@ -1,4 +1,4 @@
-# src/rhosocial/email_tracker/adapters/mcp/schemas.py
+﻿# src/rhosocial/email_tracker/adapters/mcp/schemas.py
 
 """Typed inputs and outputs of the mailbox MCP tools.
 
@@ -16,6 +16,7 @@ instead of a silently ignored field, and no request model declares one.
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -23,6 +24,7 @@ from rhosocial.email_tracker.adapters.mcp.identity import Actor
 from rhosocial.email_tracker.core.mailbox.store import MailboxQuery, MessageSummary
 from rhosocial.email_tracker.core.message.address import EmailAddress
 from rhosocial.email_tracker.core.message.body import Attachment
+from rhosocial.email_tracker.core.message.delegation import ViewDelegation
 
 
 class ToolModel(BaseModel):
@@ -203,6 +205,7 @@ class MessageBodyView(ToolModel):
     html_truncated: bool = False
     attachments: tuple[AttachmentView, ...] = ()
     defects: tuple[str, ...] = ()
+    view_ref: DelegationRefView | None = None
 
     @classmethod
     def clip(cls, text: str | None, limit: int) -> tuple[str | None, bool]:
@@ -252,3 +255,195 @@ class WhoAmIResult(ToolModel):
 
     actor: ActorView
     mailbox_size: int
+
+
+class MailAccountView(ToolModel):
+    """A registered mail account/server summary (no secrets)."""
+
+    id: UUID
+    address: str
+    provider_id: str
+    display_name: str = ""
+    status: str = "active"
+
+
+class MailServerView(ToolModel):
+    id: UUID
+    account_id: UUID
+    role: str
+    name: str = ""
+    host: str
+    port: int
+    username: str
+    tls_mode: str = "starttls"
+    auth_mode: str = "app_password"
+    enabled: bool = True
+    status: str = "active"
+
+
+class ListAccountsResult(ToolModel):
+    """Visible accounts for the current owner."""
+
+    actor: ActorView
+    items: tuple[MailAccountView, ...] = ()
+
+
+class CreateAccountInput(ToolModel):
+    address: str = Field(min_length=3, max_length=320)
+    provider_id: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=200)
+
+
+class CreateAccountResult(ToolModel):
+    account: MailAccountView
+    actor: ActorView
+
+
+class AddServerInput(ToolModel):
+    account_id: UUID = Field(min_length=1)
+    role: str = Field(pattern="^(imap|smtp|pop3)$")
+    name: str = Field(default="", max_length=200)
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(ge=1, le=65535)
+    username: str = Field(min_length=1, max_length=320)
+    credential_ref: str = Field(min_length=1, max_length=500, description="Secret reference (e.g. env:NAME or keyring:...). Never a raw password.")
+    tls_mode: str = Field(default="starttls")
+    auth_mode: str = Field(default="app_password")
+
+
+class AddServerResult(ToolModel):
+    server: MailServerView
+    actor: ActorView
+
+
+class ListServersInput(ToolModel):
+    account_id: UUID | None = None
+
+
+class ListServersResult(ToolModel):
+    actor: ActorView
+    items: tuple[MailServerView, ...] = ()
+
+
+class SearchSource(str):
+    LOCAL = "local"
+    REMOTE = "remote"
+    HYBRID = "hybrid"
+
+
+class SearchMessagesInput(MailboxQueryInput):
+    """Search request. Default is local cache search."""
+
+    source: str = Field(default="local", pattern="^(local|remote|hybrid)$")
+    account_id: UUID | None = None
+
+
+class DelegationRefView(ToolModel):
+    """Time-limited, owner-bound view reference (no content)."""
+
+    resource_type: str
+    resource_id: str
+    action: str = "view"
+    expires_at: datetime
+    view_url: str
+    ticket: str
+
+
+class SearchHitView(MessageSummaryView):
+    """Search hit with a delegation reference instead of full body."""
+
+    source: str = "local"
+    view_ref: DelegationRefView | None = None
+
+
+class SearchMessagesResult(ToolModel):
+    """Search results. No full message bodies."""
+
+    items: tuple[SearchHitView, ...]
+    total: int
+    offset: int
+    limit: int | None
+    has_more: bool
+    source: str
+
+
+class ReclassifyAction(ToolModel):
+    """A single reclassification action."""
+
+    kind: str = Field(pattern="^(move|set_flags|add_flags|remove_flags)$")
+    mailbox: str | None = None
+    flags: tuple[str, ...] = ()
+
+
+class ReclassifyMessageInput(MessageRef):
+    """Reclassify/move a message."""
+
+    action: ReclassifyAction
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class ReclassifyMessageResult(ToolModel):
+    """Result of reclassification."""
+
+    uid: str
+    applied: bool
+    actor: ActorView
+    detail: str = ""
+
+
+class CreateManagementLinkInput(ToolModel):
+    """Request a browser management link (owner-bound, time-limited)."""
+
+
+class ManagementLinkResult(ToolModel):
+    view_ref: DelegationRefView
+    actor: ActorView
+
+
+class CreateDraftInput(ToolModel):
+    """Create an outbox draft (no send yet)."""
+
+    account_id: UUID | None = None
+    to: tuple[str, ...] = Field(min_length=1)
+    subject: str = ""
+    text: str = ""
+    html: str | None = None
+    cc: tuple[str, ...] = ()
+    bcc: tuple[str, ...] = ()
+    in_reply_to: str | None = None
+
+
+class DraftView(ToolModel):
+    """Outbox draft summary."""
+
+    draft_id: UUID
+    status: str
+    subject: str = ""
+    to: tuple[str, ...] = ()
+    created_at: datetime
+
+
+class CreateDraftResult(ToolModel):
+    """Created draft."""
+
+    draft: DraftView
+    actor: ActorView
+
+
+class SendMessageInput(ToolModel):
+    """Explicit send of an existing draft."""
+
+    draft_id: UUID = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    confirm: bool = Field(default=False, description="Must be true to perform the real send.")
+
+
+class SendMessageResult(ToolModel):
+    """Send result."""
+
+    draft_id: UUID
+    status: str
+    idempotent_replay: bool = False
+    actor: ActorView
+    detail: str = ""
+

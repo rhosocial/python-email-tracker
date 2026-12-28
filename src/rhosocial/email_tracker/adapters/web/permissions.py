@@ -82,7 +82,8 @@ def build_permissions_web_app(
         locale = resolve_locale(
             request.cookies.get(LOCALE_COOKIE), request.headers.get("accept-language")
         )
-        session = request.scope.get("state", {}).get("mail_local_session")
+        state = request.scope.get("state", {})
+        session = state.get("mail_local_session") or state.get("mail_oidc_session")
         if session is None:
             if login_url:
                 target = str(request.url.path)

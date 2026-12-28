@@ -1,4 +1,4 @@
-﻿# src/rhosocial/email_tracker/adapters/mcp/errors.py
+# src/rhosocial/email_tracker/adapters/mcp/errors.py
 
 """Errors the tool layer reports to the calling agent."""
 

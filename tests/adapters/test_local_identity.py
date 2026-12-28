@@ -499,7 +499,7 @@ class TestDiscovery:
         assert response.status_code == 200
         document = response.json()
         assert document["authorization_servers"] == [LocalDeployment.ISSUER]
-        assert document["scopes_supported"] == ["mail.messages:read", "mail.messages:write"]
+        assert document["scopes_supported"] == ["mail.messages:read", "mail.messages:send", "mail.messages:write"]
 
 
 # ---- agentplane stays untouched ---------------------------------------------

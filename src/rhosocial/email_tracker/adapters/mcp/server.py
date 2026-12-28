@@ -76,9 +76,18 @@ from rhosocial.email_tracker.adapters.mcp.scopes import SCOPES, TOOL_SCOPES
 from rhosocial.email_tracker.adapters.mcp.service import AsyncMailboxService
 from rhosocial.email_tracker.adapters.mcp.surface import MailSurface
 from rhosocial.email_tracker.adapters.mcp.tools import AsyncMailboxToolCatalog
+from rhosocial.email_tracker.adapters.rest.app import build_rest_app
+from rhosocial.email_tracker.adapters.web.mail_view import build_mail_view_app
+from rhosocial.email_tracker.adapters.web.management import build_management_app
+from rhosocial.email_tracker.adapters.web.oidc import OidcBrowserAuth
 from rhosocial.email_tracker.adapters.web.permissions import build_permissions_web_app
+from rhosocial.email_tracker.core.account.service import AsyncAccountService
+from rhosocial.email_tracker.core.account.store import AsyncInMemoryAccountStore
+from rhosocial.email_tracker.core.delegation.store import AsyncInMemoryDelegationStore
 from rhosocial.email_tracker.core.mailbox.memory import AsyncInMemoryMailboxStore
 from rhosocial.email_tracker.core.mailbox.store import AsyncMailboxStore
+from rhosocial.email_tracker.core.outbox.store import AsyncInMemoryOutboxStore
+from rhosocial.email_tracker.providers.generic.smtp import GenericSmtpConnector
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +107,39 @@ class MailCredentialSource(Protocol):
     async def verify(self, token: str) -> Principal | None: ...
 
     async def verify_token(self, token: str) -> AccessToken | None: ...
+
+
+class _PsycopgConnFactory:
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def connection(self):
+        import psycopg
+        return psycopg.AsyncConnection.connect(self.dsn)
+
+
+class _OidcSessionGate:
+    """Publish OIDC browser session into scope state for admin pages."""
+
+    def __init__(self, app: Any, oidc: OidcBrowserAuth) -> None:
+        self._app = app
+        self._oidc = oidc
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+            cookie_header = headers.get("cookie", "")
+            token = None
+            for part in cookie_header.split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == self._oidc.cookie_name:
+                    token = value
+                    break
+            if token:
+                session = self._oidc.verify_cookie(token)
+                if session is not None:
+                    scope.setdefault("state", {})["mail_oidc_session"] = session
+        await self._app(scope, receive, send)
 
 
 class EmailTrackerServer:
@@ -129,7 +171,43 @@ Mailbox access for coding agents, over one mailbox store.
     ) -> None:
         self.settings = settings
         self.store = store
-        self.service = AsyncMailboxService(store)
+        db = settings.identity_db
+        self.credential_store = None
+        if db is not None:
+            dsn = f"host={db.host} port={db.port} dbname={db.name} user={db.user} password={(db.password.get_secret_value() if db.password else '')}"
+            from rhosocial.email_tracker.storage.postgres_accounts import PostgresAccountStore
+            from rhosocial.email_tracker.storage.postgres_credentials import PostgresCredentialStore
+            from rhosocial.email_tracker.storage.postgres_delegations import PostgresDelegationStore
+            from rhosocial.email_tracker.storage.postgres_outbox import PostgresOutboxStore
+            pool = _PsycopgConnFactory(dsn)
+            schema = db.schema_name
+            self.account_store = PostgresAccountStore(pool, schema=schema)
+            self.delegations = PostgresDelegationStore(pool, schema=schema)
+            self.outbox = PostgresOutboxStore(pool, schema=schema)
+            self.credential_store = PostgresCredentialStore(pool, schema=schema)
+        else:
+            self.account_store = AsyncInMemoryAccountStore()
+            self.delegations = AsyncInMemoryDelegationStore()
+            self.outbox = AsyncInMemoryOutboxStore()
+        self.account_service = AsyncAccountService(self.account_store)
+        from rhosocial.email_tracker.core.credentials import CredentialResolver
+        resolver = CredentialResolver(db_lookup=(self.credential_store.resolve if self.credential_store is not None else None))
+        from rhosocial.email_tracker.providers.generic.smtp import GenericSmtpConnector
+        from rhosocial.email_tracker.providers.generic.imap import GenericImapConnector
+        self.smtp_connector = GenericSmtpConnector(resolver=resolver)
+        self.imap_connector = GenericImapConnector(resolver=resolver)
+        owner_issuer = ""
+        if settings.identity_system is IdentitySystem.AGENTPLANE and settings.identity_oauth is not None:
+            owner_issuer = settings.identity_oauth.issuer
+        self.service = AsyncMailboxService(
+            store,
+            outbox=self.outbox,
+            delegations=self.delegations,
+            base_url=settings.public_url,
+            account_store=self.account_store,
+            smtp_connector=self.smtp_connector,
+            owner_issuer=owner_issuer,
+        )
         self.catalog = AsyncMailboxToolCatalog(self.service)
         self.identity = self.build_identity(identity_database)
         self.credential_source: MailCredentialSource = self.build_credential_source()
@@ -236,20 +314,21 @@ Mailbox access for coding agents, over one mailbox store.
         return server
 
     def build_permissions_app(self) -> Any:
-        """The read-only permissions declaration page.
-
-        Access rule (shown on the page and in AGENTS.md): any signed-in
-        session. No admin/operator scope exists in this service, so no
-        scope is invented. In local mode the session is established by the
-        built-in login surface; in agentplane mode this service does not
-        issue a browser session (documented gap), so the page returns 401.
-        """
-        login_url = self.identity.login_path if self.identity is not None else ""
+        """The read-only permissions declaration page."""
+        login_url = ""
+        if self.identity is not None:
+            login_url = self.identity.login_path
+        elif self.settings.identity_oauth is not None and self.settings.identity_oauth.client_id:
+            login_url = "/auth/login"
         return build_permissions_web_app(
             manifest=self.manifest,
             login_url=login_url,
             identity_system=self.settings.identity_system.value,
         )
+
+    def build_rest_app(self) -> Any:
+        """Limited REST API (read/query/stats)."""
+        return build_rest_app(service_factory=lambda: self.service, verifier=self.credential_source, account_service=self.account_service)
 
     def build_asgi_app(self) -> Any:
         """Wrap the MCP endpoint in the library layers and the mail surface."""
@@ -266,42 +345,43 @@ Mailbox access for coding agents, over one mailbox store.
             host=self.settings.bind_host,
         )
         permissions = self.build_permissions_app()
+        rest = self.build_rest_app()
         if self.identity is None:
-            # agentplane mode: no browser session is issued by this service.
-            # Mount the page; it will answer 401 (access rule = signed-in session).
-            inner = PathBranch({"/admin/permissions": permissions}, inner)
+            inner = self.build_agentplane_routes(inner, permissions, rest)
             return MailSurface(inner, self.manifest, self.store)
         surface = MailSurface(
-            self.build_identity_routes(inner, permissions),
+            self.build_identity_routes(inner, permissions, rest=rest),
             self.manifest,
             self.store,
         )
         return LocalIdentityLifespan(surface, self.identity.database)
 
-    def build_identity_routes(self, inner: Any, permissions: Any = None) -> Any:
-        """Serve the sign-in form, assets and admin page beside the MCP endpoint.
+    def build_agentplane_routes(self, inner: Any, permissions: Any, rest: Any) -> Any:
+        """Agentplane mode: MCP + REST + optional OIDC browser login for admin pages."""
+        mail_view = build_mail_view_app(store=self.store, delegations=self.delegations)
+        management = build_management_app(account_service=self.account_service, login_url="/auth/login", delegations=self.delegations, credential_store=self.credential_store, imap_connector=self.imap_connector, smtp_connector=self.smtp_connector)
+        routes: dict[str, Any] = {"/admin/permissions": permissions, "/api": rest, "/mail": mail_view, "/admin/mail": management}
+        oauth = self.settings.identity_oauth
+        browser_secret = self.settings.identity_oauth_browser_session_secret
+        if oauth is not None and browser_secret is not None and oauth.client_id:
+            oidc = OidcBrowserAuth(self.settings)
+            app = oidc.build_app()
+            routes["/auth"] = app
+            return _OidcSessionGate(PathBranch(routes, inner), oidc)
+        return PathBranch(routes, inner)
 
-        ASGI objects, in order of what they add:
-
-        * :class:`PathBranch` sends ``/static/webui`` to the sign-in app without
-          a database connection (stylesheets need none);
-        * :class:`LocalIdentityScope` opens one pooled identity connection
-          around every remaining request, so the seams, the session verifier and
-          the token verifier all read through one connection;
-        * :class:`LocalIdentitySessionGate` verifies the signed cookie once per
-          request and publishes it for the browser pages;
-        * a :class:`PathBranch` routes ``/auth/*`` to the library sign-in
-          surface and ``/admin/permissions`` to the read-only declaration page.
-
-        ``/auth/login`` and ``/auth/logout`` are the library's routes; everything
-        else falls through to the MCP app untouched.
-        """
+    def build_identity_routes(self, inner: Any, permissions: Any = None, rest: Any = None) -> Any:
+        """Serve the sign-in form, assets and admin page beside the MCP endpoint."""
         identity = self.identity
         if identity is None:  # defensive: only local mode reaches this method
             return inner
-        routes: dict[str, Any] = {identity.AUTH_PREFIX: identity.app}
+        mail_view = build_mail_view_app(store=self.store, delegations=self.delegations)
+        management = build_management_app(account_service=self.account_service, login_url=identity.login_path, delegations=self.delegations, credential_store=self.credential_store, imap_connector=self.imap_connector, smtp_connector=self.smtp_connector)
+        routes: dict[str, Any] = {identity.AUTH_PREFIX: identity.app, "/mail": mail_view, "/admin/mail": management}
         if permissions is not None:
             routes["/admin/permissions"] = permissions
+        if rest is not None:
+            routes["/api"] = rest
         auth = PathBranch(routes, inner)
         gated = LocalIdentitySessionGate(auth, identity)
         scoped = LocalIdentityScope(gated, identity.database)

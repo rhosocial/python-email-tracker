@@ -47,17 +47,30 @@ _DECLARATIONS: dict[str, ScopeDeclaration] = {
     "mail.messages:read": ScopeDeclaration(
         scope="mail.messages:read",
         allows=(
-            "List message summaries, read one message's header summary, and read "
-            "one message's structured body and attachment metadata."
+            "List accounts and message summaries, search messages, read one message's "
+            "header summary, and read one message's structured body or delegation view "
+            "reference and attachment metadata."
         ),
         holder="user",
         risk="low",
     ),
     "mail.messages:write": ScopeDeclaration(
         scope="mail.messages:write",
-        allows="Append a raw RFC 5322 message to the mailbox or delete one message by UID.",
+        allows=(
+            "Append a raw RFC 5322 message, create a draft, reclassify or move a message, "
+            "or delete one message by UID."
+        ),
         holder="operator",
         risk="medium",
+    ),
+    "mail.messages:send": ScopeDeclaration(
+        scope="mail.messages:send",
+        allows=(
+            "Send an outbox draft to external recipients through a configured SMTP server. "
+            "This is a real-world side effect and is audited."
+        ),
+        holder="operator",
+        risk="high",
     ),
 }
 

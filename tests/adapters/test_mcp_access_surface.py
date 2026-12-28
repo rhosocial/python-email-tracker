@@ -102,7 +102,7 @@ class UnreadyStore(AsyncInMemoryMailboxStore):
 class TestScopes:
     def test_every_scope_is_namespaced_under_the_app_id(self) -> None:
         assert all(scope.startswith(f"{APP_ID}.") for scope in SCOPES)
-        assert all(scope.rpartition(":")[2] in {"read", "write"} for scope in SCOPES)
+        assert all(scope.rpartition(":")[2] in {"read", "write", "send"} for scope in SCOPES)
 
     def test_the_tool_map_covers_both_catalogs(self) -> None:
         sync_catalog = MailboxToolCatalog(MailboxService(InMemoryMailboxStore()))
@@ -300,7 +300,7 @@ class TestServerAssembly:
         document = response.json()
         assert document["resource"] == "https://mail.example.com/mcp"
         assert document["authorization_servers"] == ["https://id.example.com/realms/rhosocial"]
-        assert document["scopes_supported"] == list(SCOPES)
+        assert sorted(document["scopes_supported"]) == sorted(SCOPES)
 
 
 class TestSettings:

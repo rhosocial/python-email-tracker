@@ -228,6 +228,13 @@ class IdentityOAuthSettings(BaseModel):
     audience: str = APP_ID
     jwks_uri: str = ""
     resource: str = ""
+    # Browser login (OIDC authorization code + PKCE) for management pages.
+    client_id: str = ""
+    client_secret: SecretStr | None = None
+    authorize_url: str = ""
+    token_url: str = ""
+    redirect_uri: str = ""
+    browser_scopes: tuple[str, ...] = ("openid", "profile", "email")
 
     @field_validator("issuer")
     @classmethod
@@ -399,6 +406,8 @@ class MailServerSettings(BaseModel):
     identity_session_ttl_seconds: int = Field(default=DEFAULT_SESSION_TTL_SECONDS, ge=60)
     identity_csrf_cookie: str = DEFAULT_CSRF_COOKIE
     identity_locale_cookie: str = DEFAULT_LOCALE_COOKIE
+    # -- agentplane browser login (OIDC management page) -------------------
+    identity_oauth_browser_session_secret: SecretStr | None = None
     log_level: str = "WARNING"
 
     @field_validator("public_url")
@@ -585,6 +594,9 @@ class MailServerSettings(BaseModel):
                     or cls.DEFAULT_LOCALE_COOKIE
                 )
             ),
+            identity_oauth_browser_session_secret=(
+                env.secret("IDENTITY_OAUTH_BROWSER_SESSION_SECRET") if is_agentplane else None
+            ),
             log_level=env.log_level(),
         )
 
@@ -604,6 +616,12 @@ class MailServerSettings(BaseModel):
             audience=env.text("IDENTITY_OAUTH_AUDIENCE", APP_ID) or APP_ID,
             jwks_uri=env.text("IDENTITY_OAUTH_JWKS_URI", "") or "",
             resource=env.text("IDENTITY_RESOURCE", "") or "",
+            client_id=env.text("IDENTITY_OAUTH_CLIENT_ID", "") or "",
+            client_secret=env.secret("IDENTITY_OAUTH_CLIENT_SECRET"),
+            authorize_url=env.text("IDENTITY_OAUTH_AUTHORIZE_URL", "") or "",
+            token_url=env.text("IDENTITY_OAUTH_TOKEN_URL", "") or "",
+            redirect_uri=env.text("IDENTITY_OAUTH_REDIRECT_URI", "") or "",
+            browser_scopes=env.csv("IDENTITY_OAUTH_BROWSER_SCOPES") or ("openid", "profile", "email"),
         )
 
     @classmethod
