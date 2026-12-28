@@ -1,4 +1,4 @@
-# src/rhosocial/email_tracker/adapters/mcp/server.py
+﻿# src/rhosocial/email_tracker/adapters/mcp/server.py
 
 """Assembly of the mailbox MCP service over Streamable HTTP.
 
@@ -7,10 +7,10 @@ The layers, outermost first:
 .. code-block:: text
 
     MailSurface            manifest, /livez (zero I/O), /readyz (one store probe)
-      └── ResourceEndpoints   RFC 9728 metadata, /healthz
-           └── ScopeEnforcement   per-tool 403
-                └── PrincipalResolution   publish the verified caller
-                     └── MCP SDK app   401 + the bearer challenge
+      鈹斺攢鈹€ ResourceEndpoints   RFC 9728 metadata, /healthz
+           鈹斺攢鈹€ ScopeEnforcement   per-tool 403
+                鈹斺攢鈹€ PrincipalResolution   publish the verified caller
+                     鈹斺攢鈹€ MCP SDK app   401 + the bearer challenge
 
 ``MailSurface`` is outermost because the manifest and the probes are
 unauthenticated by necessity: a management plane cannot present a token before
@@ -47,6 +47,8 @@ cache joins this same database when the storage layer lands.
 """
 
 from __future__ import annotations
+
+from contextlib import asynccontextmanager
 
 import logging
 from typing import Any, Protocol, cast
@@ -113,9 +115,11 @@ class _PsycopgConnFactory:
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
 
-    def connection(self):
+    @asynccontextmanager
+    async def connection(self):
         import psycopg
-        return psycopg.AsyncConnection.connect(self.dsn)
+        async with await psycopg.AsyncConnection.connect(self.dsn) as conn:
+            yield conn
 
 
 class _OidcSessionGate:
@@ -442,3 +446,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
