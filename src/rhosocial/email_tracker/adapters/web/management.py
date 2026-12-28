@@ -2,8 +2,8 @@
 
 """Browser management pages for mail accounts/servers.
 
-Server-rendered pages (tracker-style): webui design system, plain HTML forms,
-no JS required. Secrets are stored in DB and never returned to MCP.
+Server-rendered, self-contained styling (no external webui dependency).
+Secrets are stored in DB and never returned to MCP.
 """
 
 from __future__ import annotations
@@ -51,26 +51,69 @@ class MailManagementWeb:
                 next_target = f"{next_target}?{request.url.query}"
             return RedirectResponse(f"/auth/login?next={quote(next_target, safe='')}", status_code=302)
 
-        def render_page(*, title: str, body: str, owner_text: str = "", message: str = "", error: str = "") -> str:
-            msg_html = f'<p class="badge badge--ok">{escape(message)}</p>' if message else ""
-            err_html = f'<p class="badge badge--danger">{escape(error)}</p>' if error else ""
+        def render_page(*, title: str, body: str, owner_text: str = "", message: str = "", error: str = "", details: tuple[str, ...] = ()) -> str:
+            msg_html = f'<div class="notice notice--ok">{escape(message)}</div>' if message else ""
+            err_html = f'<div class="notice notice--err">{escape(error)}</div>' if error else ""
+            detail_html = ""
+            if details:
+                items = "".join(f"<li>{escape(d)}</li>" for d in details)
+                detail_html = f'<ul class="details">{"".join([items])}</ul>'
             return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escape(title)} · rhosocial email-tracker</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/webui/tokens.css">
-  <link rel="stylesheet" href="/static/webui/base.css">
   <style>
-    .form-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }}
-    .field label {{ display:block; font-size:14px; margin-bottom:4px; color:var(--muted,#666); }}
-    .field input,.field select {{ width:100%; }}
+    :root {{
+      --bg:#f6f7f9; --surface:#ffffff; --line:#d9dde3; --text:#1f2937; --muted:#6b7280;
+      --brand:#1f6feb; --brand-ink:#ffffff; --ok-bg:#ecfdf3; --ok-line:#a7d7b8; --ok-text:#166534;
+      --err-bg:#fef2f2; --err-line:#f2b8b5; --err-text:#991b1b; --radius:10px;
+      --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{ margin:0; font-family:var(--sans); color:var(--text); background:var(--bg); line-height:1.45; }}
+    a {{ color:var(--brand); text-decoration:none; }}
+    code {{ font-family:var(--mono); font-size:0.92em; }}
+    .topbar {{ background:#fff; border-bottom:1px solid var(--line); }}
+    .topbar__inner {{ max-width:1100px; margin:0 auto; padding:14px 20px; display:flex; align-items:center; justify-content:space-between; gap:16px; }}
+    .brand {{ display:flex; align-items:center; gap:10px; color:var(--text); font-weight:700; }}
+    .brand__mark {{ width:32px; height:32px; border-radius:8px; background:#111827; color:#fff; display:inline-flex; align-items:center; justify-content:center; font-size:18px; }}
+    .brand__name span {{ color:var(--muted); font-weight:600; }}
+    .muted {{ color:var(--muted); }}
+    .container {{ max-width:1100px; margin:0 auto; padding:24px 20px 40px; }}
+    .page-head {{ margin-bottom:18px; }}
+    .page-head h1 {{ margin:0 0 6px; font-size:28px; }}
+    .page-subtitle {{ margin:0; }}
     .stack {{ display:grid; gap:16px; }}
-    .toolbar {{ margin-top:14px; display:flex; gap:10px; align-items:center; }}
-    pre.preset {{ background:var(--surface-2,#f7f7f7); border:1px solid var(--line,#e5e5e5); padding:12px; border-radius:8px; overflow:auto; margin:8px 0 0; }}
-    code {{ word-break: break-all; }}
+    .card {{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:18px; }}
+    .card__title {{ margin:0 0 12px; font-size:18px; }}
+    .table-wrap {{ overflow:auto; }}
+    table {{ width:100%; border-collapse:collapse; }}
+    th, td {{ text-align:left; padding:10px 8px; border-bottom:1px solid #eceff3; vertical-align:top; font-size:14px; }}
+    th {{ color:var(--muted); font-weight:600; font-size:13px; }}
+    .form-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; }}
+    .field label {{ display:block; margin-bottom:6px; font-size:14px; color:var(--muted); }}
+    .field input, .field select {{
+      width:100%; padding:10px 12px; border:1px solid #cfd6df; border-radius:8px; font-size:14px; background:#fff; color:var(--text);
+    }}
+    .field input:focus, .field select:focus {{ outline:2px solid #dbeafe; border-color:#93c5fd; }}
+    .toolbar {{ margin-top:16px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
+    .button {{
+      appearance:none; border:1px solid var(--brand); background:var(--brand); color:var(--brand-ink);
+      padding:10px 16px; border-radius:8px; font-size:14px; font-weight:600; cursor:pointer;
+    }}
+    .button:hover {{ filter:brightness(0.96); }}
+    .button--quiet {{ background:#fff; color:var(--text); border-color:#cfd6df; }}
+    .notice {{ padding:12px 14px; border-radius:8px; margin-bottom:16px; border:1px solid; }}
+    .notice--ok {{ background:var(--ok-bg); border-color:var(--ok-line); color:var(--ok-text); }}
+    .notice--err {{ background:var(--err-bg); border-color:var(--err-line); color:var(--err-text); }}
+    .details {{ margin:8px 0 0; padding-left:20px; }}
+    pre.preset {{ margin:10px 0 0; padding:12px; background:#f8fafc; border:1px solid #e5e7eb; border-radius:8px; overflow:auto; font-family:var(--mono); font-size:13px; }}
+    .footer {{ border-top:1px solid var(--line); background:#fff; }}
+    .footer__inner {{ max-width:1100px; margin:0 auto; padding:16px 20px; display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; font-size:14px; }}
+    @media (max-width: 700px) {{ .topbar__inner {{ flex-direction:column; align-items:flex-start; }} }}
   </style>
 </head>
 <body>
@@ -80,38 +123,38 @@ class MailManagementWeb:
         <span class="brand__mark" aria-hidden="true">r</span>
         <span class="brand__name">rhosocial <span>email-tracker</span></span>
       </a>
-      <div class="topbar__tools"><div class="account"><span class="muted">{escape(owner_text)}</span></div></div>
+      <div class="muted">{escape(owner_text)}</div>
     </div>
   </header>
-  <main id="main" class="container">
+  <main class="container">
     <div class="page-head">
-      <div>
-        <h1>{escape(title)}</h1>
-        <p class="page-subtitle muted">选择服务商后使用预置连接参数；你只需填写邮箱地址和密码/授权码。凭据仅保存于数据库，不通过 MCP 暴露。</p>
-      </div>
+      <h1>{escape(title)}</h1>
+      <p class="page-subtitle muted">选择服务商后使用预置连接参数；你只需填写邮箱地址和密码/授权码。凭据仅保存在服务端数据库，不会通过 MCP 暴露。</p>
     </div>
-    {msg_html}{err_html}
-    <div class="stack">{body}</div>
+    {msg_html}{err_html}{detail_html}
+    <div class="stack">
+      {body}
+    </div>
   </main>
   <footer class="footer">
     <div class="footer__inner">
-      <p><strong>rhosocial email-tracker</strong> <span class="muted">邮件连接配置</span></p>
-      <p class="muted">连接凭据仅存储在服务端数据库 · MCP 不接触凭据</p>
+      <div><strong>rhosocial email-tracker</strong> <span class="muted">邮件连接配置</span></div>
+      <div class="muted">服务端保存凭据 · MCP 不接触凭据</div>
     </div>
   </footer>
 </body>
 </html>"""
 
-        async def render_index(request: Request, *, message: str = "", error: str = "", selected_provider: str = "qqmail") -> HTMLResponse:
+        async def render_index(request: Request, *, message: str = "", error: str = "", details: tuple[str, ...] = (), selected_provider: str = "qqmail") -> HTMLResponse:
             o = await owner(request)
             if o is None:
                 return redirect_login(request)
             accounts = await account_service.list_accounts(o)
-            servers = []
+            servers: list[Any] = []
             for a in accounts:
                 servers.extend(await account_service.list_servers(o, a.id))
             account_rows = "".join(
-                f"<tr><td><strong>{escape(a.display_name or a.address)}</strong><br><span class='muted'>{escape(a.address)}</span></td>"
+                f"<tr><td><strong>{escape(a.display_name or a.address)}</strong><div class='muted'>{escape(a.address)}</div></td>"
                 f"<td>{escape(a.provider_id)}</td><td><code>{escape(str(a.id))}</code></td><td>{escape(a.status)}</td></tr>"
                 for a in accounts
             ) or "<tr><td colspan='4' class='muted'>暂无账号</td></tr>"
@@ -127,39 +170,52 @@ class MailManagementWeb:
                 for p in ProviderRegistry.list()
             )
             presets = ProviderRegistry.presets(selected_provider)
-            preset_lines = "\n".join(f"{p.role.upper()}  {p.host}:{p.port}  tls={p.tls_mode}  auth={p.auth_mode}" for p in presets) or "该服务商无预置，请联系管理员添加。"
+            preset_lines = "\n".join(
+                f"{p.role.upper():<5} {p.host}:{p.port}  TLS={p.tls_mode}  AUTH={p.auth_mode}" for p in presets
+            ) or "该服务商无预置，请联系管理员添加。"
             body = f"""
       <section class="card">
         <h2 class="card__title">已有账号</h2>
-        <table class="table">
-          <thead><tr><th>账号</th><th>服务商</th><th>ID</th><th>状态</th></tr></thead>
-          <tbody>{account_rows}</tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>账号</th><th>服务商</th><th>ID</th><th>状态</th></tr></thead>
+            <tbody>{account_rows}</tbody>
+          </table>
+        </div>
       </section>
 
       <section class="card">
         <h2 class="card__title">已有连接</h2>
-        <table class="table">
-          <thead><tr><th>协议</th><th>名称</th><th>主机</th><th>用户名</th><th>TLS</th><th>状态</th><th>ID</th></tr></thead>
-          <tbody>{server_rows}</tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>协议</th><th>名称</th><th>主机</th><th>用户名</th><th>TLS</th><th>状态</th><th>ID</th></tr></thead>
+            <tbody>{server_rows}</tbody>
+          </table>
+        </div>
       </section>
 
       <section class="card">
         <h2 class="card__title">添加邮箱</h2>
-        <p class="muted">保存后会自动创建账号、写入凭据，并按预置连接逐个测试。</p>
-        <form method="get" action="/admin/mail">
+        <p class="muted" style="margin:0 0 14px">保存后会自动创建账号、写入凭据，并按预置连接逐个测试。</p>
+
+        <form method="get" action="/admin/mail" style="margin-bottom:14px">
           <div class="form-grid">
             <div class="field">
-              <label for="provider_id">服务商</label>
-              <select id="provider_id" name="provider">{provider_opts}</select>
+              <label for="provider">服务商</label>
+              <select id="provider" name="provider">{provider_opts}</select>
             </div>
           </div>
-          <div class="toolbar"><button class="button button--quiet" type="submit">切换服务商</button></div>
+          <div class="toolbar">
+            <button class="button button--quiet" type="submit">切换服务商</button>
+          </div>
         </form>
-        <p class="muted" style="margin-top:12px">将使用的预置连接：</p>
-        <pre class="preset">{escape(preset_lines)}</pre>
-        <form method="post" action="/admin/mail/connect" style="margin-top:14px">
+
+        <div class="field">
+          <label>将使用的预置连接</label>
+          <pre class="preset">{escape(preset_lines)}</pre>
+        </div>
+
+        <form method="post" action="/admin/mail/connect" style="margin-top:16px">
           <input type="hidden" name="provider_id" value="{escape(selected_provider)}">
           <div class="form-grid">
             <div class="field">
@@ -175,10 +231,12 @@ class MailManagementWeb:
               <input id="password" name="password" type="password" autocomplete="off" required>
             </div>
           </div>
-          <div class="toolbar"><button class="button" type="submit">保存并测试连接</button></div>
+          <div class="toolbar">
+            <button class="button" type="submit">保存并测试连接</button>
+          </div>
         </form>
       </section>"""
-            return HTMLResponse(render_page(title="邮件账号管理", body=body, owner_text=str(o), message=message, error=error))
+            return HTMLResponse(render_page(title="邮件账号管理", body=body, owner_text=str(o), message=message, error=error, details=details))
 
         @app.get("/admin/mail")
         async def index(request: Request, provider: str = "qqmail") -> Any:
@@ -233,8 +291,8 @@ class MailManagementWeb:
                     details.append(f"[{preset.role}] 连接成功 {preset.host}:{preset.port} 支持: {', '.join(caps.supported_actions) or preset.role}")
                 except Exception as exc:
                     details.append(f"[{preset.role}] 已保存但连接失败 {preset.host}:{preset.port}：{exc}")
-            message = ("账号已保存；连接测试结果：" if any_ok else "账号已保存，但连接测试未通过：") + " / ".join(details)
-            return await render_index(request, message=message, selected_provider=provider_id)
+            message = "账号已保存，连接测试结果如下。" if any_ok else "账号已保存，但连接测试未通过。"
+            return await render_index(request, message=message, details=tuple(details), selected_provider=provider_id)
 
         return app
 
