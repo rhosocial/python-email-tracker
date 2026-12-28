@@ -45,6 +45,14 @@ class MailManagementWeb:
                 return None
             return OwnerKey.agentplane(ident.issuer, ident.subject)
 
+        def current_user_label(request: Request) -> str:
+            session = request.scope.get("state", {}).get("mail_oidc_session")
+            if session is None:
+                return ""
+            name = str(getattr(session, "name", "") or "").strip()
+            email = str(getattr(session, "email", "") or "").strip()
+            return name or email or str(getattr(session, "subject", "") or "")
+
         def redirect_login(request: Request) -> RedirectResponse:
             next_target = str(request.url.path)
             if request.url.query:
@@ -113,7 +121,14 @@ class MailManagementWeb:
     pre.preset {{ margin:10px 0 0; padding:12px; background:#f8fafc; border:1px solid #e5e7eb; border-radius:8px; overflow:auto; font-family:var(--mono); font-size:13px; }}
     .footer {{ border-top:1px solid var(--line); background:#fff; }}
     .footer__inner {{ max-width:1100px; margin:0 auto; padding:16px 20px; display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; font-size:14px; }}
-    @media (max-width: 700px) {{ .topbar__inner {{ flex-direction:column; align-items:flex-start; }} }}
+    .account__menu {{ position:relative; }}
+    .account__summary {{ list-style:none; cursor:pointer; padding:8px 12px; border:1px solid #d1d5db; border-radius:8px; background:#fff; font-size:14px; font-weight:600; }}
+    .account__summary::-webkit-details-marker {{ display:none; }}
+    .account__dropdown {{ position:absolute; right:0; top:calc(100% + 8px); min-width:220px; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px rgba(0,0,0,.08); padding:12px; z-index:20; }}
+    .account__meta {{ font-size:13px; margin-bottom:10px; word-break:break-word; }}
+    .account__logout {{ width:100%; padding:9px 12px; border:1px solid #d1d5db; border-radius:8px; background:#fff; cursor:pointer; font-size:14px; }}
+    .account__logout:hover {{ background:#f9fafb; }}
+    @media (max-width: 700px) {{ .topbar__inner {{ flex-direction:column; align-items:flex-start; }} .account__dropdown {{ right:auto; left:0; }} }}
   </style>
 </head>
 <body>
@@ -123,7 +138,17 @@ class MailManagementWeb:
         <span class="brand__mark" aria-hidden="true">r</span>
         <span class="brand__name">rhosocial <span>email-tracker</span></span>
       </a>
-      <div class="muted">{escape(owner_text)}</div>
+      <div class="account">
+        <details class="account__menu">
+          <summary class="account__summary">{escape(owner_text)} ?</summary>
+          <div class="account__dropdown">
+            <div class="account__meta muted">?????{escape(owner_text)}</div>
+            <form method="post" action="/auth/logout">
+              <button class="account__logout" type="submit">????</button>
+            </form>
+          </div>
+        </details>
+      </div>
     </div>
   </header>
   <main class="container">
