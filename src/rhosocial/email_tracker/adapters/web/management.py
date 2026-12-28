@@ -43,7 +43,7 @@ class MailManagementWeb:
             ident = request.scope.get("mail_identity")
             if not isinstance(ident, WebIdentity):
                 return None
-            return OwnerKey(issuer=ident.issuer, subject=ident.subject)
+            return OwnerKey.agentplane(ident.issuer, ident.subject)
 
         def redirect_login(request: Request) -> RedirectResponse:
             next_target = str(request.url.path)
