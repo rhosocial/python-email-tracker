@@ -206,7 +206,7 @@ class OidcBrowserAuth:
 
         @app.post("/auth/logout")
         async def logout() -> Any:
-            resp = RedirectResponse(next_url, status_code=302)
+            resp = RedirectResponse("/admin/mail", status_code=302)
             resp.delete_cookie(self.cookie_name, path="/")
             return resp
 

@@ -142,7 +142,9 @@ class _OidcSessionGate:
             if token:
                 session = self._oidc.verify_cookie(token)
                 if session is not None:
+                    from rhosocial.email_tracker.adapters.web.management import WebIdentity
                     scope.setdefault("state", {})["mail_oidc_session"] = session
+                    scope["mail_identity"] = WebIdentity(issuer=session.issuer, subject=session.subject)
         await self._app(scope, receive, send)
 
 
@@ -365,6 +367,12 @@ Mailbox access for coding agents, over one mailbox store.
         mail_view = build_mail_view_app(store=self.store, delegations=self.delegations)
         management = build_management_app(account_service=self.account_service, login_url="/auth/login", delegations=self.delegations, credential_store=self.credential_store, imap_connector=self.imap_connector, smtp_connector=self.smtp_connector)
         routes: dict[str, Any] = {"/admin/permissions": permissions, "/api": rest, "/mail": mail_view, "/admin/mail": management}
+        try:
+            from fastapi.staticfiles import StaticFiles
+            from rhosocial.webui import WebUIAssets
+            routes["/static/webui"] = StaticFiles(directory=str(WebUIAssets.static_directory()))
+        except Exception:
+            pass
         oauth = self.settings.identity_oauth
         browser_secret = self.settings.identity_oauth_browser_session_secret
         if oauth is not None and browser_secret is not None and oauth.client_id:
@@ -386,6 +394,12 @@ Mailbox access for coding agents, over one mailbox store.
             routes["/admin/permissions"] = permissions
         if rest is not None:
             routes["/api"] = rest
+        try:
+            from fastapi.staticfiles import StaticFiles
+            from rhosocial.webui import WebUIAssets
+            routes["/static/webui"] = StaticFiles(directory=str(WebUIAssets.static_directory()))
+        except Exception:
+            pass
         auth = PathBranch(routes, inner)
         gated = LocalIdentitySessionGate(auth, identity)
         scoped = LocalIdentityScope(gated, identity.database)
