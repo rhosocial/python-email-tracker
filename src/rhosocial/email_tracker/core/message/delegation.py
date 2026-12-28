@@ -57,10 +57,15 @@ class ViewDelegation:
             expires_at=moment + ttl,
         )
 
+    @staticmethod
+    def hash_ticket(ticket: str) -> str:
+        """Stable hash stored server-side; the raw ticket is never stored."""
+        return sha256(ticket.encode("utf-8")).hexdigest()
+
     @property
     def ticket_hash(self) -> str:
         """Stable hash stored server-side; the raw ticket is never stored."""
-        return sha256(self.ticket.encode("utf-8")).hexdigest()
+        return self.hash_ticket(self.ticket)
 
     def expired(self, now: datetime | None = None) -> bool:
         """Whether the delegation is no longer valid by time."""
