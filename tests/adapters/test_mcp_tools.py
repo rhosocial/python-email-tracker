@@ -1,4 +1,4 @@
-﻿# tests/adapters/test_mcp_tools.py
+# tests/adapters/test_mcp_tools.py
 
 """Tool-layer tests over the in-memory mailbox store; no network."""
 

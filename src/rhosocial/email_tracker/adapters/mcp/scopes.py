@@ -22,12 +22,14 @@ APP_ID = "mail"
 
 #: Read message summaries, bodies and attachment metadata.
 MESSAGE_READ = f"{APP_ID}.messages:read"
-#: Append a message to the mailbox or delete one.
+#: Append, move, classify or draft a message.
 MESSAGE_WRITE = f"{APP_ID}.messages:write"
+#: Send a message to external recipients (real-world side effect).
+MESSAGE_SEND = f"{APP_ID}.messages:send"
 
 #: The closed vocabulary.  A token carrying anything else never satisfies a
 #: check, because the tool set is fixed and every tool names its scope here.
-SCOPES: tuple[str, ...] = (MESSAGE_READ, MESSAGE_WRITE)
+SCOPES: tuple[str, ...] = (MESSAGE_READ, MESSAGE_SEND, MESSAGE_WRITE)
 
 #: Tool to scope mapping.  Every registered tool must appear here; a tool
 #: missing from this table is refused by the enforcement middleware rather
@@ -35,9 +37,18 @@ SCOPES: tuple[str, ...] = (MESSAGE_READ, MESSAGE_WRITE)
 #: identity and reveals nothing else, so it needs no scope at all.
 TOOL_SCOPES: dict[str, str] = {
     "whoami": NO_SCOPE,
+    "list_accounts": MESSAGE_READ,
+    "create_account": MESSAGE_WRITE,
+    "list_servers": MESSAGE_READ,
+    "add_server": MESSAGE_WRITE,
+    "create_management_link": MESSAGE_WRITE,
+    "search_messages": MESSAGE_READ,
     "list_messages": MESSAGE_READ,
     "get_message_summary": MESSAGE_READ,
     "get_message_body": MESSAGE_READ,
+    "reclassify_message": MESSAGE_WRITE,
+    "create_draft": MESSAGE_WRITE,
     "append_message": MESSAGE_WRITE,
     "delete_message": MESSAGE_WRITE,
+    "send_message": MESSAGE_SEND,
 }

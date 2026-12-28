@@ -32,6 +32,7 @@ from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
 from rhosocial.email_tracker.adapters.mcp.scopes import (
     APP_ID,
     MESSAGE_READ,
+    MESSAGE_SEND,
     MESSAGE_WRITE,
     SCOPES,
 )
@@ -215,19 +216,27 @@ class MailManifestBuilder:
     PERMISSION_LABELS: dict[str, dict[str, str]] = {
         MESSAGE_READ: {
             "en": "Read messages",
-            "zh_CN": "????",
-            "ar": "????? ???????",
+            "zh_CN": "读取邮件",
+            "ar": "قراءة الرسائل",
             "fr": "Lire les messages",
-            "ru": "?????? ?????????",
+            "ru": "Чтение сообщений",
             "es": "Leer mensajes",
         },
         MESSAGE_WRITE: {
-            "en": "Append and delete messages",
-            "zh_CN": "???????",
-            "ar": "????? ??????? ??????",
-            "fr": "Ajouter et supprimer des messages",
-            "ru": "?????????? ? ???????? ?????????",
-            "es": "Agregar y eliminar mensajes",
+            "en": "Write and classify messages",
+            "zh_CN": "写入与整理邮件",
+            "ar": "كتابة الرسائل وتصنيفها",
+            "fr": "Écrire et classer les messages",
+            "ru": "Запись и классификация сообщений",
+            "es": "Escribir y clasificar mensajes",
+        },
+        MESSAGE_SEND: {
+            "en": "Send messages",
+            "zh_CN": "发送邮件",
+            "ar": "إرسال الرسائل",
+            "fr": "Envoyer des messages",
+            "ru": "Отправка сообщений",
+            "es": "Enviar mensajes",
         },
     }
 
