@@ -48,8 +48,6 @@ cache joins this same database when the storage layer lands.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
 import logging
 from typing import Any, Protocol, cast
 
@@ -111,17 +109,6 @@ class MailCredentialSource(Protocol):
     async def verify_token(self, token: str) -> AccessToken | None: ...
 
 
-class _PsycopgConnFactory:
-    def __init__(self, dsn: str) -> None:
-        self.dsn = dsn
-
-    @asynccontextmanager
-    async def connection(self):
-        import psycopg
-        async with await psycopg.AsyncConnection.connect(self.dsn) as conn:
-            yield conn
-
-
 class _OidcSessionGate:
     """Publish OIDC browser session into scope state for admin pages."""
 
@@ -177,18 +164,22 @@ Mailbox access for coding agents, over one mailbox store.
         self.store = store
         db = settings.identity_db
         self.credential_store = None
+        self.mail_database = None
         if db is not None:
-            dsn = f"host={db.host} port={db.port} dbname={db.name} user={db.user} password={(db.password.get_secret_value() if db.password else '')}"
+            from rhosocial.email_tracker.adapters.mcp.database import MailDatabasePool
             from rhosocial.email_tracker.storage.postgres_accounts import PostgresAccountStore
             from rhosocial.email_tracker.storage.postgres_credentials import PostgresCredentialStore
             from rhosocial.email_tracker.storage.postgres_delegations import PostgresDelegationStore
             from rhosocial.email_tracker.storage.postgres_outbox import PostgresOutboxStore
-            pool = _PsycopgConnFactory(dsn)
-            schema = db.schema_name
-            self.account_store = PostgresAccountStore(pool, schema=schema)
-            self.delegations = PostgresDelegationStore(pool, schema=schema)
-            self.outbox = PostgresOutboxStore(pool, schema=schema)
-            self.credential_store = PostgresCredentialStore(pool, schema=schema)
+            # The framework's own pool over the deployment's PostgreSQL block:
+            # the repositories talk to the models, and the models read and
+            # write this backend through the pool context.
+            pool = MailDatabasePool.build(db)
+            self.mail_database = pool
+            self.account_store = PostgresAccountStore(pool)
+            self.delegations = PostgresDelegationStore(pool)
+            self.outbox = PostgresOutboxStore(pool)
+            self.credential_store = PostgresCredentialStore(pool)
         else:
             self.account_store = AsyncInMemoryAccountStore()
             self.delegations = AsyncInMemoryDelegationStore()

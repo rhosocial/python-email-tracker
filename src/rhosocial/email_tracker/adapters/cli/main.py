@@ -9,7 +9,43 @@ through MCP/Web/REST.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+from typing import Any
+
+
+class DatabaseInitializer:
+    """``init-db``: create the mail schema and tables through the models' plan.
+
+    The tables are the ActiveRecord models in
+    :mod:`rhosocial.email_tracker.storage.schema`; their declarations are derived
+    into DDL by the framework and applied on one pooled backend -- the same
+    path a test or any other process provisions a database with.  Nothing here
+    spells a statement, and the pool is opened only for the duration of the
+    command, so an operator's one-off run leaves no process holding connections.
+    """
+
+    def __init__(self, database: Any) -> None:
+        self.database = database
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> DatabaseInitializer:
+        """The initializer for the database block a settings object carries."""
+        if settings.identity_db is None:
+            raise SystemExit("DB config missing (RHOSOCIAL_MAIL_DB_*)")
+        return cls(settings.identity_db)
+
+    async def run(self) -> tuple[str, ...]:
+        """Apply the plan; return the SQL the framework rendered and executed."""
+        from rhosocial.email_tracker.adapters.mcp.database import MailDatabasePool
+        from rhosocial.email_tracker.storage.schema import MailSchema
+
+        pool = MailDatabasePool.build(self.database)
+        try:
+            async with pool.connection() as backend:
+                return await MailSchema.apply(backend)
+        finally:
+            await pool.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,21 +76,20 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"keys": keys}, indent=2))
         return 0
     if args.command == "init-db":
-        from rhosocial.email_tracker.storage.schema import render_ddl
         from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
-        import psycopg
+
         settings = MailServerSettings.from_env()
-        db = settings.identity_db
-        if db is None:
-            raise SystemExit("DB config missing (RHOSOCIAL_MAIL_DB_*)")
-        conn = psycopg.connect(host=db.host, port=db.port, dbname=db.name, user=db.user, password=(db.password.get_secret_value() if db.password else None))
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {db.schema_name}")
-            for stmt in render_ddl(db.schema_name):
-                cur.execute(stmt)
-        conn.close()
-        print(json.dumps({"ok": True, "schema": db.schema_name}))
+        initializer = DatabaseInitializer.from_settings(settings)
+        statements = asyncio.run(initializer.run())
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "schema": initializer.database.schema_name,
+                    "statements": len(statements),
+                }
+            )
+        )
         return 0
     if args.command == "probe-provider":
         from rhosocial.email_tracker.providers.registry import ProviderRegistry
@@ -63,7 +98,20 @@ def main(argv: list[str] | None = None) -> int:
         if item is None:
             print(json.dumps({"error": "unknown_provider", "provider_id": args.provider_id}))
             return 2
-        print(json.dumps({"id": item.id, "name": item.name, "region": item.region, "protocols": item.protocols, "auth_modes": item.auth_modes, "notes": item.notes}, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                {
+                    "id": item.id,
+                    "name": item.name,
+                    "region": item.region,
+                    "protocols": item.protocols,
+                    "auth_modes": item.auth_modes,
+                    "notes": item.notes,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
     return 1
 

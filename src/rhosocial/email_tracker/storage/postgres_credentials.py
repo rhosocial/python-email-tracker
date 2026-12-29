@@ -1,35 +1,39 @@
 ﻿# src/rhosocial/email_tracker/storage/postgres_credentials.py
 
-"""PostgreSQL-backed credential store (secrets stored in DB, never exposed via MCP)."""
+"""PostgreSQL-backed credential repository over the mail model.
+
+The row is the :class:`~rhosocial.email_tracker.storage.schema.MailCredential`
+model.  The secret is a bind value on the way in and a plain value on the way
+out; no surface above this repository logs it, and the MCP channel never
+reaches it.
+"""
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
+
+from rhosocial.email_tracker.storage import schema
 
 
 class PostgresCredentialStore:
-    def __init__(self, pool: Any, *, schema: str = "mail") -> None:
-        self.pool = pool
-        self.schema = schema
+    """Credentials kept in the database, read and written through the model."""
 
-    def _q(self, sql: str) -> str:
-        return sql.format(schema=self.schema)
+    def __init__(self, pool: Any) -> None:
+        self.pool = pool
 
     async def save(self, *, owner_key: str, secret: str, label: str = "") -> UUID:
-        cred_id = uuid4()
-        async with self.pool.connection() as conn:
-            await conn.execute(self._q(
-                "INSERT INTO {schema}.mail_credentials (id, owner_key, label, secret) VALUES (%s,%s,%s,%s)"
-            ), (cred_id, owner_key, label, secret))
-            await conn.commit()
+        cred_id = uuid.uuid4()
+        async with self.pool.connection():
+            row = schema.MailCredential(id=cred_id, owner_key=owner_key, label=label, secret=secret)
+            await row.save()
         return cred_id
 
     async def resolve(self, credential_id: UUID, *, owner_key: str | None = None) -> str | None:
-        async with self.pool.connection() as conn:
-            if owner_key is None:
-                cur = await conn.execute(self._q("SELECT secret FROM {schema}.mail_credentials WHERE id=%s"), (credential_id,))
-            else:
-                cur = await conn.execute(self._q("SELECT secret FROM {schema}.mail_credentials WHERE id=%s AND owner_key=%s"), (credential_id, owner_key))
-            row = await cur.fetchone()
-        return None if row is None else str(row[0])
+        async with self.pool.connection():
+            query = schema.MailCredential.query().where(schema.MailCredential.c.id == credential_id)
+            if owner_key is not None:
+                query = query.where(schema.MailCredential.c.owner_key == owner_key)
+            row = await query.one()
+        return None if row is None else str(row.secret)
