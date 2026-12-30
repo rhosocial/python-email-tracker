@@ -30,12 +30,10 @@ from rhosocial.email_tracker.storage import schema
 class PostgresAccountStore(AsyncAccountStore):
     """Accounts and their server endpoints, read and written through the models.
 
-    An upsert is a *read, then write*: the model layer has no
-    ``INSERT ... ON CONFLICT DO UPDATE`` operation, so an existing row is
-    loaded, changed and saved, and a missing one is created.  Two callers
-    racing on the same key are not serialised by the database (see the models'
-    unique keys); the repository reports that gap rather than reintroducing a
-    hand-built statement.
+    An upsert is a transaction: ``find_one_or_create`` resolves the existing
+    row or inserts the new one, and an existing row then takes the proposed
+    values.  The unique key decides an insert race and the caller's transaction
+    keeps the read and the write together; the repository holds no SQL text.
     """
 
     def __init__(self, pool: Any) -> None:
@@ -73,14 +71,15 @@ class PostgresAccountStore(AsyncAccountStore):
             "created_at": account.created_at,
             "updated_at": schema.Clock.now(),
         }
-        async with self.pool.connection():
-            row = await schema.MailAccount.find_one(account.id)
-            if row is None:
-                row = schema.MailAccount(id=account.id, **values)
-            else:
+        async with self.pool.transaction():
+            row, created = await schema.MailAccount.find_one_or_create(
+                defaults=values, id=account.id
+            )
+            if not created:
                 for name, value in values.items():
-                    setattr(row, name, value)
-            await row.save()
+                    if name != "created_at":
+                        setattr(row, name, value)
+                await row.save()
         return account
 
     async def list_servers(
@@ -128,14 +127,13 @@ class PostgresAccountStore(AsyncAccountStore):
             "created_at": server.created_at,
             "updated_at": schema.Clock.now(),
         }
-        async with self.pool.connection():
-            row = await schema.MailServer.find_one(server.id)
-            if row is None:
-                row = schema.MailServer(id=server.id, **values)
-            else:
+        async with self.pool.transaction():
+            row, created = await schema.MailServer.find_one_or_create(defaults=values, id=server.id)
+            if not created:
                 for name, value in values.items():
-                    setattr(row, name, value)
-            await row.save()
+                    if name != "created_at":
+                        setattr(row, name, value)
+                await row.save()
         return server
 
     async def detach_server(self, owner: OwnerKey, server_id: str) -> MailServer | None:

@@ -4,9 +4,8 @@
 
 The row is the :class:`~rhosocial.email_tracker.storage.schema.MailDelegation`
 model, keyed by the ticket's hash; the raw ticket never reaches a row.  A
-re-save refreshes the expiry of an existing ticket -- the model layer has no
-``INSERT ... ON CONFLICT DO UPDATE``, so the row is loaded and its expiry
-changed, which is the same observable outcome for one caller.
+re-save is a transaction: the row is looked up by ticket hash (or created
+once), then its expiry is refreshed; the unique key decides an insert race.
 """
 
 from __future__ import annotations
@@ -27,20 +26,20 @@ class PostgresDelegationStore(AsyncDelegationStore):
         self.pool = pool
 
     async def save(self, delegation: ViewDelegation) -> ViewDelegation:
-        async with self.pool.connection():
-            row = await schema.MailDelegation.find_one(delegation.ticket_hash)
-            if row is None:
-                row = schema.MailDelegation(
-                    ticket_hash=delegation.ticket_hash,
-                    owner_key=delegation.owner_key,
-                    resource_type=delegation.resource_type,
-                    resource_id=delegation.resource_id,
-                    action=delegation.action,
-                    expires_at=delegation.expires_at,
-                )
-            else:
+        async with self.pool.transaction():
+            row, created = await schema.MailDelegation.find_one_or_create(
+                defaults={
+                    "owner_key": delegation.owner_key,
+                    "resource_type": delegation.resource_type,
+                    "resource_id": delegation.resource_id,
+                    "action": delegation.action,
+                    "expires_at": delegation.expires_at,
+                },
+                ticket_hash=delegation.ticket_hash,
+            )
+            if not created:
                 row.expires_at = delegation.expires_at
-            await row.save()
+                await row.save()
         return delegation
 
     async def resolve(self, ticket: str, *, owner_key: str) -> ViewDelegation | None:

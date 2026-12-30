@@ -57,7 +57,7 @@ from rhosocial.activerecord.backend.options import ExecutionOptions
 from rhosocial.activerecord.backend.schema import StatementType
 from rhosocial.activerecord.backend.type_adapter import JSONAdapter
 from rhosocial.activerecord.base.ddl_execution import AsyncTableDDLExecutor
-from rhosocial.activerecord.base.derivation import _TableDeriver
+from rhosocial.activerecord.base.derivation import TableDeriver
 from rhosocial.activerecord.base.field_proxy import FieldProxy
 from rhosocial.activerecord.base.fields import UseAdapter, UseConstraint, UseIndex, UseSqlType
 from rhosocial.activerecord.field.composite_pk import CompositePKMixin
@@ -470,7 +470,7 @@ class MailSchema:
                 executed.append(statement.to_sql()[0])
             executor = AsyncTableDDLExecutor(backend)
             for model in cls.MODELS:
-                plan = _TableDeriver(model, dialect).create_plan(if_not_exists=True)
+                plan = TableDeriver(model, dialect).create_plan(if_not_exists=True)
                 rendered = [statement.to_sql()[0] for statement in plan.statements]
                 await executor.execute(plan)
                 executed.extend(rendered)

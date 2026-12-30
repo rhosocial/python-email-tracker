@@ -17,7 +17,7 @@ from rhosocial.activerecord.backend.expression.bases.bases import RenderDialect
 from rhosocial.activerecord.backend.expression.types import JsonBType
 from rhosocial.activerecord.backend.impl.postgres.dialect import PostgresDialect
 from rhosocial.activerecord.backend.type_adapter import JSONAdapter
-from rhosocial.activerecord.base.derivation import _TableDeriver
+from rhosocial.activerecord.base.derivation import TableDeriver
 
 from rhosocial.email_tracker.storage import schema
 
@@ -43,7 +43,7 @@ def dialect() -> PostgresDialect:
 def plan_sql(model: type, dialect: PostgresDialect) -> list[str]:
     """The model's CREATE TABLE chain, rendered but not executed."""
     with RenderDialect(dialect):
-        plan = _TableDeriver(model, dialect).create_plan(if_not_exists=True)
+        plan = TableDeriver(model, dialect).create_plan(if_not_exists=True)
         return [statement.to_sql()[0] for statement in plan.statements]
 
 
