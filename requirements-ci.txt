@@ -1,0 +1,39 @@
+# requirements-ci.txt
+#
+# The single install the test job performs. Kept separate from pyproject.toml
+# for one reason: the sibling pins below are branches in development, not
+# releases on PyPI, and a CI file states them where a reviewer looks for them.
+#
+# Everything here is public: git+https on github.com, no token, no host, no
+# path. The job must keep working unchanged if this repository is published.
+#
+# Keep the pins in step with pyproject.toml's [project] dependencies: a
+# core/backend mismatch fails at import time, not at install time, so a
+# half-moved pin pair reads as a test failure rather than a resolution error.
+#
+#   rhosocial-activerecord, rhosocial-activerecord-postgres
+#       both on feature/backend-suggestions, the line that carries the
+#       declaration-driven DDL/migration system this storage layer builds its
+#       schema with. The two refs must move together.
+#   rhosocial-agentplane[mcp]
+#       on main. The [mcp] extra brings the MCP SDK, PyJWT and httpx the MCP
+#       adapter's shell needs; `mcp` below is also declared directly because
+#       the adapter imports it.
+#   rhosocial-user
+#       on main. The `local` identity system's account/profile/password models,
+#       signed session cookie, opaque token and mountable sign-in surface.
+#   rhosocial-webui
+#       on main. The design system whose stylesheets the sign-in page serves.
+rhosocial-activerecord @ git+https://github.com/rhosocial/python-activerecord.git@feature/backend-suggestions
+rhosocial-activerecord-postgres @ git+https://github.com/rhosocial/python-activerecord-postgres.git@feature/backend-suggestions
+rhosocial-agentplane[mcp] @ git+https://github.com/rhosocial/python-agentplane.git@main
+rhosocial-user @ git+https://github.com/rhosocial/python-user.git@main
+rhosocial-webui @ git+https://github.com/rhosocial/python-webui.git@main
+
+# The MCP SDK the adapter imports directly; pyproject.toml states the same
+# floor. A transitive dependency is not a contract.
+mcp>=2.1.0
+
+# The package under test, with the test/lint toolchain (pytest, pytest-asyncio,
+# pytest-cov, pytest-mock, ruff, black, isort, mypy).
+-e .[dev]
