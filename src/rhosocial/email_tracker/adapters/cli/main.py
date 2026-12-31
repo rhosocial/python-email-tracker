@@ -64,15 +64,9 @@ def main(argv: list[str] | None = None) -> int:
         mcp_main()
         return 0
     if args.command == "show-config":
-        keys = [
-            "RHOSOCIAL_MAIL_IDENTITY_SYSTEM",
-            "RHOSOCIAL_MAIL_PUBLIC_URL",
-            "RHOSOCIAL_MAIL_DB_HOST",
-            "RHOSOCIAL_MAIL_DB_NAME",
-            "RHOSOCIAL_MAIL_DB_SCHEMA",
-            "RHOSOCIAL_MAIL_IDENTITY_OAUTH_ISSUER",
-        ]
-        print(json.dumps({"keys": keys}, indent=2))
+        from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
+
+        print(json.dumps({"keys": list(MailServerSettings.known_keys())}, indent=2))
         return 0
     if args.command == "init-db":
         from rhosocial.activerecord.backend.impl.postgres.async_support import (

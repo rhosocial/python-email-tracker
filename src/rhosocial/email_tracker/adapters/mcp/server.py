@@ -171,6 +171,7 @@ Mailbox access for coding agents, over one mailbox store.
             from rhosocial.email_tracker.storage.postgres_credentials import PostgresCredentialStore
             from rhosocial.email_tracker.storage.postgres_delegations import PostgresDelegationStore
             from rhosocial.email_tracker.storage.postgres_outbox import PostgresOutboxStore
+
             # The framework's own pool over the deployment's PostgreSQL block:
             # the repositories talk to the models, and the models read and
             # write this backend through the pool context.
@@ -186,13 +187,22 @@ Mailbox access for coding agents, over one mailbox store.
             self.outbox = AsyncInMemoryOutboxStore()
         self.account_service = AsyncAccountService(self.account_store)
         from rhosocial.email_tracker.core.credentials import CredentialResolver
-        resolver = CredentialResolver(db_lookup=(self.credential_store.resolve if self.credential_store is not None else None))
-        from rhosocial.email_tracker.providers.generic.smtp import GenericSmtpConnector
+
+        resolver = CredentialResolver(
+            db_lookup=(
+                self.credential_store.resolve if self.credential_store is not None else None
+            ),
+            environment=settings.environment,
+        )
         from rhosocial.email_tracker.providers.generic.imap import GenericImapConnector
+
         self.smtp_connector = GenericSmtpConnector(resolver=resolver)
         self.imap_connector = GenericImapConnector(resolver=resolver)
         owner_issuer = ""
-        if settings.identity_system is IdentitySystem.AGENTPLANE and settings.identity_oauth is not None:
+        if (
+            settings.identity_system is IdentitySystem.AGENTPLANE
+            and settings.identity_oauth is not None
+        ):
             owner_issuer = settings.identity_oauth.issuer
         self.service = AsyncMailboxService(
             store,
@@ -323,7 +333,11 @@ Mailbox access for coding agents, over one mailbox store.
 
     def build_rest_app(self) -> Any:
         """Limited REST API (read/query/stats)."""
-        return build_rest_app(service_factory=lambda: self.service, verifier=self.credential_source, account_service=self.account_service)
+        return build_rest_app(
+            service_factory=lambda: self.service,
+            verifier=self.credential_source,
+            account_service=self.account_service,
+        )
 
     def build_asgi_app(self) -> Any:
         """Wrap the MCP endpoint in the library layers and the mail surface."""
@@ -354,8 +368,20 @@ Mailbox access for coding agents, over one mailbox store.
     def build_agentplane_routes(self, inner: Any, permissions: Any, rest: Any) -> Any:
         """Agentplane mode: MCP + REST + optional OIDC browser login for admin pages."""
         mail_view = build_mail_view_app(store=self.store, delegations=self.delegations)
-        management = build_management_app(account_service=self.account_service, login_url="/auth/login", delegations=self.delegations, credential_store=self.credential_store, imap_connector=self.imap_connector, smtp_connector=self.smtp_connector)
-        routes: dict[str, Any] = {"/admin/permissions": permissions, "/api": rest, "/mail": mail_view, "/admin/mail": management}
+        management = build_management_app(
+            account_service=self.account_service,
+            login_url="/auth/login",
+            delegations=self.delegations,
+            credential_store=self.credential_store,
+            imap_connector=self.imap_connector,
+            smtp_connector=self.smtp_connector,
+        )
+        routes: dict[str, Any] = {
+            "/admin/permissions": permissions,
+            "/api": rest,
+            "/mail": mail_view,
+            "/admin/mail": management,
+        }
         oauth = self.settings.identity_oauth
         browser_secret = self.settings.identity_oauth_browser_session_secret
         if oauth is not None and browser_secret is not None and oauth.client_id:
@@ -371,8 +397,19 @@ Mailbox access for coding agents, over one mailbox store.
         if identity is None:  # defensive: only local mode reaches this method
             return inner
         mail_view = build_mail_view_app(store=self.store, delegations=self.delegations)
-        management = build_management_app(account_service=self.account_service, login_url=identity.login_path, delegations=self.delegations, credential_store=self.credential_store, imap_connector=self.imap_connector, smtp_connector=self.smtp_connector)
-        routes: dict[str, Any] = {identity.AUTH_PREFIX: identity.app, "/mail": mail_view, "/admin/mail": management}
+        management = build_management_app(
+            account_service=self.account_service,
+            login_url=identity.login_path,
+            delegations=self.delegations,
+            credential_store=self.credential_store,
+            imap_connector=self.imap_connector,
+            smtp_connector=self.smtp_connector,
+        )
+        routes: dict[str, Any] = {
+            identity.AUTH_PREFIX: identity.app,
+            "/mail": mail_view,
+            "/admin/mail": management,
+        }
         if permissions is not None:
             routes["/admin/permissions"] = permissions
         if rest is not None:
@@ -437,4 +474,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

@@ -391,6 +391,27 @@ class MailServerSettings(BaseModel):
     DEFAULT_SESSION_TTL_SECONDS: ClassVar[int] = 28800
     """Eight hours: one working day, then the cookie must be renewed."""
 
+    #: The fields ``rhosocial-email-tracker show-config`` names, composed on the
+    #: deployment's own brand. No full name is written down in code.
+    SHOW_CONFIG_FIELDS: ClassVar[tuple[str, ...]] = (
+        "IDENTITY_SYSTEM",
+        "PUBLIC_URL",
+        "DB_HOST",
+        "DB_NAME",
+        "DB_SCHEMA",
+        "IDENTITY_OAUTH_ISSUER",
+    )
+
+    @classmethod
+    def known_keys(cls, environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+        """The branded variable names this deployment reads, as ``show-config`` lists them.
+
+        The brand is the one bootstrap read (``APP_BRAND``); every name is
+        composed from it, so an ``ACME`` deployment is told its own names.
+        """
+        table = EnvironmentTable(environ if environ is not None else os.environ)
+        return tuple(table.key(name) for name in cls.SHOW_CONFIG_FIELDS)
+
     identity_system: IdentitySystem = IdentitySystem.LOCAL
     identity_oauth: IdentityOAuthSettings | None = None
     bind_host: str = "127.0.0.1"
@@ -399,6 +420,10 @@ class MailServerSettings(BaseModel):
     allowed_hosts: tuple[str, ...] = ()
     allowed_origins: tuple[str, ...] = ()
     identity_db: MailDatabaseSettings | None = None
+    #: The environment the deployment read, kept for the seam that resolves
+    #: ``env:`` credential references. It is the source of the settings, not a
+    #: deployment parameter, so it is neither serialized nor shown.
+    environment: dict[str, str] = Field(default_factory=dict, exclude=True, repr=False)
     # -- the standalone identity system (local mode only) -----------------
     identity_session_secret: SecretStr | None = None
     identity_session_cookie: str = DEFAULT_SESSION_COOKIE
@@ -599,6 +624,7 @@ class MailServerSettings(BaseModel):
                 env.secret("IDENTITY_OAUTH_BROWSER_SESSION_SECRET") if is_agentplane else None
             ),
             log_level=env.log_level(),
+            environment=dict(env.values),
         )
 
     @classmethod
@@ -622,7 +648,8 @@ class MailServerSettings(BaseModel):
             authorize_url=env.text("IDENTITY_OAUTH_AUTHORIZE_URL", "") or "",
             token_url=env.text("IDENTITY_OAUTH_TOKEN_URL", "") or "",
             redirect_uri=env.text("IDENTITY_OAUTH_REDIRECT_URI", "") or "",
-            browser_scopes=env.csv("IDENTITY_OAUTH_BROWSER_SCOPES") or ("openid", "profile", "email"),
+            browser_scopes=env.csv("IDENTITY_OAUTH_BROWSER_SCOPES")
+            or ("openid", "profile", "email"),
         )
 
     @classmethod
