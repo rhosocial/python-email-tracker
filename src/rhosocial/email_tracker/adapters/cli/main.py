@@ -9,20 +9,19 @@ through MCP/Web/REST.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 from typing import Any
 
 
 class DatabaseInitializer:
-    """``init-db``: create the mail schema and tables through the models' plan.
+    """``init-db``: create the mail schema and tables from the named queries.
 
-    The tables are the ActiveRecord models in
-    :mod:`rhosocial.email_tracker.storage.schema`; their declarations are derived
-    into DDL by the framework and applied on one pooled backend -- the same
-    path a test or any other process provisions a database with.  Nothing here
-    spells a statement, and the pool is opened only for the duration of the
-    command, so an operator's one-off run leaves no process holding connections.
+    The tables are declared once, as the typed DDL named queries in
+    :mod:`rhosocial.email_tracker.storage.ddl`; this command resolves them
+    against the configured backend and applies them on one pooled backend --
+    the same path a test provisions a database with.  Nothing here spells a
+    statement, and the pool is opened only for the duration of the command, so
+    an operator's one-off run leaves no process holding connections.
     """
 
     def __init__(self, database: Any) -> None:
@@ -36,7 +35,7 @@ class DatabaseInitializer:
         return cls(settings.identity_db)
 
     async def run(self) -> tuple[str, ...]:
-        """Apply the plan; return the SQL the framework rendered and executed."""
+        """Apply the definitions; return the ones this run created."""
         from rhosocial.email_tracker.adapters.mcp.database import MailDatabasePool
         from rhosocial.email_tracker.storage.schema import MailSchema
 
@@ -76,11 +75,17 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"keys": keys}, indent=2))
         return 0
     if args.command == "init-db":
+        from rhosocial.activerecord.backend.impl.postgres.async_support import (
+            run_coroutine,
+        )
+
         from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
 
         settings = MailServerSettings.from_env()
         initializer = DatabaseInitializer.from_settings(settings)
-        statements = asyncio.run(initializer.run())
+        # psycopg's async mode refuses the Proactor loop Windows installs by
+        # default; the backend's helper runs the coroutine on the selector loop.
+        statements = run_coroutine(initializer.run())
         print(
             json.dumps(
                 {
