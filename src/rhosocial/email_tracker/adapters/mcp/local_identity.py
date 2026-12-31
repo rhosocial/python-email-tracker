@@ -15,7 +15,7 @@ may do* (this application's closed scope vocabulary).
 One object answers every identity question of a local deployment:
 
 ``LocalIdentity.token_verifier``
-    the library's :class:`~rhosocial.user.identity.token.AsyncLocalTokenVerifier`
+    the library's :class:`~rhosocial.user.models.identity.token.AsyncLocalTokenVerifier`
     itself -- the SDK's ``token_verifier`` and the framework's ``verifier`` are
     the same instance, so verification and discovery cannot drift;
 ``LocalIdentity.session_verifier``
@@ -62,16 +62,16 @@ from rhosocial.activerecord.backend.named_expression import resolve_named_expres
 from rhosocial.activerecord.backend.options import ExecutionOptions
 from rhosocial.activerecord.backend.schema import StatementType
 from rhosocial.activerecord.connection.pool import AsyncBackendPool, PoolConfig
-from rhosocial.user.ddl.queries import NamedStatements
-from rhosocial.user.identity.models import AsyncUser
-from rhosocial.user.identity.password import AsyncPasswordAuth
-from rhosocial.user.identity.profile import AsyncUserInfo
+from rhosocial.user.models.impl.postgres.schema import NamedStatements
+from rhosocial.user.models.identity.models import AsyncUser
+from rhosocial.user.models.identity.password import AsyncPasswordAuth
+from rhosocial.user.models.identity.profile import AsyncUserInfo
 from rhosocial.user.identity.session import (
     AsyncLocalSessionVerifier,
     AsyncUserAccountSource,
     LocalSession,
 )
-from rhosocial.user.identity.token import AsyncLocalToken, AsyncLocalTokenVerifier
+from rhosocial.user.models.identity.token import AsyncLocalToken, AsyncLocalTokenVerifier
 from rhosocial.user.identity.web import (
     LocalLoginCookie,
     LocalLoginCsrf,

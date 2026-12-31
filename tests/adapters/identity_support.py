@@ -19,11 +19,11 @@ from typing import Any
 from pydantic import SecretStr
 from rhosocial.activerecord.backend.impl.sqlite.backend import AsyncSQLiteBackend
 from rhosocial.activerecord.backend.impl.sqlite.config import SQLiteConnectionConfig
-from rhosocial.user.identity.models import AsyncUser
-from rhosocial.user.identity.password import set_password_async
-from rhosocial.user.identity.profile import AsyncProfileRecord
+from rhosocial.user.models.identity.models import AsyncUser
+from rhosocial.user.models.identity.password import set_password_async
+from rhosocial.user.models.identity.profile import AsyncProfileRecord
 from rhosocial.user.identity.session import DISABLED_STATUS
-from rhosocial.user.identity.token import AsyncLocalTokenIssuer
+from rhosocial.user.models.identity.token import AsyncLocalTokenIssuer
 
 from rhosocial.email_tracker.adapters.mcp.config import (
     IdentityOAuthSettings,

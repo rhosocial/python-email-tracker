@@ -19,7 +19,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 from rhosocial.agentplane.errors import ConfigurationError, Unauthenticated
 from rhosocial.agentplane.security import JwtTokenVerifier
-from rhosocial.user.identity.token import AsyncLocalTokenVerifier
+from rhosocial.user.models.identity.token import AsyncLocalTokenVerifier
 
 from rhosocial.email_tracker.adapters.mcp.config import (
     IdentityOAuthSettings,

@@ -27,7 +27,7 @@ from rhosocial.agentplane import PRM_PATH
 from rhosocial.agentplane.errors import ConfigurationError
 from rhosocial.agentplane.security import JwtTokenVerifier
 from rhosocial.agentplane.shell.mcp import PROTOCOL_REVISION
-from rhosocial.user.identity.token import AsyncLocalTokenVerifier
+from rhosocial.user.models.identity.token import AsyncLocalTokenVerifier
 
 from rhosocial.email_tracker.adapters.mcp.config import MailServerSettings
 from rhosocial.email_tracker.adapters.mcp.local_identity import (
