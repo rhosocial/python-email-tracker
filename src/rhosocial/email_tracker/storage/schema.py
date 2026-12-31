@@ -1,12 +1,14 @@
 ﻿# src/rhosocial/email_tracker/storage/schema.py
 
-"""The mail tables as ActiveRecord models, and their provisioning plan.
+"""The mail tables as ActiveRecord models, and the plan that provisions them.
 
-Every table of this application is encapsulated by exactly one model below:
-the model owns the table name, the columns, their SQL types, defaults,
-constraints and indexes, and it is the only way application code reads or
-writes those rows.  There is no second table definition and no hand-written
-statement anywhere in the storage layer.
+Every table of this application is encapsulated by exactly one model below: the
+model owns the table name and is the only way application code reads or writes
+those rows.  A model carries what a row needs -- the field, its SQL type, its
+adapter, the Python-side default -- and no DDL: each table, its columns,
+defaults, keys and indexes is one typed statement declared once in
+:mod:`~rhosocial.email_tracker.storage.ddl`, as a named query that renders on the
+dialect of the backend that applies it.  There is no second table definition.
 
 Two things are declared here that a reader will look for:
 
@@ -19,13 +21,14 @@ Two things are declared here that a reader will look for:
 
 ``MailSchema``
     the ordered provisioning plan: create the schema (when the dialect has
-    one), then each model's derived ``CREATE TABLE`` chain, rendered and
-    applied by the framework's own DDL executor.  ``init-db`` runs it, and a
-    test renders it without a database.
+    one), then each table followed by its indexes, every step a named query of
+    ``ddl`` resolved on the backend's dialect and executed on that backend.
+    ``init-db`` runs it, and a test renders it without a database.
 
 The deployment's schema is not compiled in: the connection block's
-``default_schema`` decides it, so a model's object references resolve through
-the pool the statement runs on (``MailDatabaseSettings.connection_config``).
+``default_schema`` decides it.  ``MailSchema.apply`` qualifies each statement
+with the schema the backend resolves, so an object reference cannot bind
+through ``search_path`` to another application's table.
 """
 
 from __future__ import annotations
@@ -35,14 +38,10 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, ClassVar
 
 from pydantic import Field
-from rhosocial.activerecord.backend.expression import CreateSchemaStatement
-from rhosocial.activerecord.backend.expression.bases.bases import FormatDialect
-from rhosocial.activerecord.backend.expression.column_types import StringColumn
-from rhosocial.activerecord.backend.expression.objects import Schema, Table
-from rhosocial.activerecord.backend.expression.statements import (
-    ColumnDefaultConstraint,
-    ColumnForeignKeyConstraint,
-    ReferentialAction,
+from rhosocial.activerecord.backend.expression import (
+    CreateIndexStatement,
+    CreateSchemaStatement,
+    CreateTableStatement,
 )
 from rhosocial.activerecord.backend.expression.types import (
     BigIntType,
@@ -53,15 +52,16 @@ from rhosocial.activerecord.backend.expression.types import (
     TimestampTzType,
     UUIDType,
 )
+from rhosocial.activerecord.backend.named_expression import resolve_named_expression
 from rhosocial.activerecord.backend.options import ExecutionOptions
 from rhosocial.activerecord.backend.schema import StatementType
 from rhosocial.activerecord.backend.type_adapter import JSONAdapter
-from rhosocial.activerecord.base.ddl_execution import AsyncTableDDLExecutor
-from rhosocial.activerecord.base.derivation import TableDeriver
 from rhosocial.activerecord.base.field_proxy import FieldProxy
-from rhosocial.activerecord.base.fields import UseAdapter, UseConstraint, UseIndex, UseSqlType
+from rhosocial.activerecord.base.fields import UseAdapter, UseSqlType
 from rhosocial.activerecord.field.composite_pk import CompositePKMixin
 from rhosocial.activerecord.model import AsyncActiveRecord
+
+from rhosocial.email_tracker.storage import ddl
 
 __all__ = [
     "Clock",
@@ -69,7 +69,6 @@ __all__ = [
     "MailAccount",
     "MailCapabilitySnapshot",
     "MailCredential",
-    "MailDdl",
     "MailDelegation",
     "MailMessage",
     "MailMessageHistory",
@@ -95,30 +94,6 @@ class Clock:
 JSON_ADAPTER = UseAdapter(JSONAdapter(), str)
 
 
-class MailDdl:
-    """The declaration markers shared by the mail models."""
-
-    @staticmethod
-    def default(value: Any) -> Any:
-        """A ``DEFAULT`` the database and the Python field agree on."""
-        return UseConstraint(ColumnDefaultConstraint, value=value)
-
-    @staticmethod
-    def foreign_key(table: str, column: str = "id") -> Any:
-        """A ``FOREIGN KEY`` constraint pointing at *table*.*column*.
-
-        The referenced table is a declaration, not a rendering: its dialect
-        is resolved by the render that turns this into SQL (``FormatDialect``),
-        and its schema by the connection the statement runs on -- the same
-        schema the owning table resolves to.
-        """
-        return UseConstraint(
-            ColumnForeignKeyConstraint,
-            references=(Table(None, table), [column]),
-            on_delete=ReferentialAction.CASCADE,
-        )
-
-
 class MailAccount(AsyncActiveRecord):
     """``mail_accounts``: one mailbox an owner has connected."""
 
@@ -129,13 +104,11 @@ class MailAccount(AsyncActiveRecord):
         return "mail_accounts"
 
     id: Annotated[uuid.UUID, UseSqlType(UUIDType())] = Field(default_factory=uuid.uuid4)
-    owner_key: Annotated[
-        str, UseSqlType(TextType()), UseIndex("idx_mail_accounts_owner", if_not_exists=True)
-    ]
+    owner_key: Annotated[str, UseSqlType(TextType())]
     address: Annotated[str, UseSqlType(TextType())]
     provider_id: Annotated[str, UseSqlType(TextType())]
-    display_name: Annotated[str, UseSqlType(TextType()), MailDdl.default("")] = ""
-    status: Annotated[str, UseSqlType(TextType()), MailDdl.default("active")] = "active"
+    display_name: Annotated[str, UseSqlType(TextType())] = ""
+    status: Annotated[str, UseSqlType(TextType())] = "active"
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
     )
@@ -156,38 +129,22 @@ class MailServer(AsyncActiveRecord):
         return "mail_servers"
 
     id: Annotated[uuid.UUID, UseSqlType(UUIDType())] = Field(default_factory=uuid.uuid4)
-    account_id: Annotated[
-        uuid.UUID,
-        UseSqlType(UUIDType()),
-        MailDdl.foreign_key("mail_accounts"),
-        UseIndex("idx_mail_servers_account", if_not_exists=True),
-    ]
-    owner_key: Annotated[
-        str,
-        UseSqlType(TextType()),
-        UseIndex("idx_mail_servers_owner", if_not_exists=True),
-        UseIndex(
-            "idx_mail_servers_lookup",
-            columns=["owner_key", "account_id", "role", "host", "username"],
-            if_not_exists=True,
-        ),
-    ]
+    account_id: Annotated[uuid.UUID, UseSqlType(UUIDType())]
+    owner_key: Annotated[str, UseSqlType(TextType())]
     role: Annotated[str, UseSqlType(TextType())]
-    name: Annotated[str, UseSqlType(TextType()), MailDdl.default("")] = ""
+    name: Annotated[str, UseSqlType(TextType())] = ""
     host: Annotated[str, UseSqlType(TextType())]
     port: Annotated[int, UseSqlType(IntegerType())]
     username: Annotated[str, UseSqlType(TextType())]
     credential_ref: Annotated[str, UseSqlType(TextType())]
-    tls_mode: Annotated[str, UseSqlType(TextType()), MailDdl.default("starttls")] = "starttls"
-    auth_mode: Annotated[str, UseSqlType(TextType()), MailDdl.default("app_password")] = (
-        "app_password"
-    )
-    enabled: Annotated[bool, UseSqlType(BooleanType()), MailDdl.default(True)] = True
-    status: Annotated[str, UseSqlType(TextType()), MailDdl.default("active")] = "active"
+    tls_mode: Annotated[str, UseSqlType(TextType())] = "starttls"
+    auth_mode: Annotated[str, UseSqlType(TextType())] = "app_password"
+    enabled: Annotated[bool, UseSqlType(BooleanType())] = True
+    status: Annotated[str, UseSqlType(TextType())] = "active"
     detached_at: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
-    config_json: Annotated[
-        dict[str, Any], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("{}")
-    ] = Field(default_factory=dict)
+    config_json: Annotated[dict[str, Any], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=dict
+    )
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
     )
@@ -207,17 +164,17 @@ class MailCapabilitySnapshot(AsyncActiveRecord):
     def table_name(cls) -> str:
         return "mail_capability_snapshots"
 
-    server_id: Annotated[uuid.UUID, UseSqlType(UUIDType()), MailDdl.foreign_key("mail_servers")]
+    server_id: Annotated[uuid.UUID, UseSqlType(UUIDType())]
     role: Annotated[str, UseSqlType(TextType())]
-    declared: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("[]")] = (
-        Field(default_factory=list)
+    declared: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=list
     )
-    supported: Annotated[
-        list[str], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("[]")
-    ] = Field(default_factory=list)
-    unsupported: Annotated[
-        list[str], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("[]")
-    ] = Field(default_factory=list)
+    supported: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=list
+    )
+    unsupported: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=list
+    )
     probed_at: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
     error: Annotated[str | None, UseSqlType(TextType())] = None
 
@@ -234,38 +191,26 @@ class MailMessage(AsyncActiveRecord):
         return "mail_messages"
 
     id: Annotated[uuid.UUID, UseSqlType(UUIDType())] = Field(default_factory=uuid.uuid4)
-    owner_key: Annotated[
-        str, UseSqlType(TextType()), UseIndex("idx_mail_messages_owner", if_not_exists=True)
-    ]
-    account_id: Annotated[
-        uuid.UUID | None,
-        UseSqlType(UUIDType()),
-        UseIndex("idx_mail_messages_account", if_not_exists=True),
-    ] = None
+    owner_key: Annotated[str, UseSqlType(TextType())]
+    account_id: Annotated[uuid.UUID | None, UseSqlType(UUIDType())] = None
     server_id: Annotated[uuid.UUID | None, UseSqlType(UUIDType())] = None
-    source_detached: Annotated[bool, UseSqlType(BooleanType()), MailDdl.default(False)] = False
-    mailbox: Annotated[str, UseSqlType(TextType()), MailDdl.default("INBOX")] = "INBOX"
+    source_detached: Annotated[bool, UseSqlType(BooleanType())] = False
+    mailbox: Annotated[str, UseSqlType(TextType())] = "INBOX"
     remote_uid: Annotated[str | None, UseSqlType(TextType())] = None
     uidvalidity: Annotated[str | None, UseSqlType(TextType())] = None
     uidl: Annotated[str | None, UseSqlType(TextType())] = None
-    message_id: Annotated[
-        str | None,
-        UseSqlType(TextType()),
-        UseIndex("idx_mail_messages_msgid", if_not_exists=True),
-    ] = None
-    subject: Annotated[str, UseSqlType(TextType()), MailDdl.default("")] = ""
+    message_id: Annotated[str | None, UseSqlType(TextType())] = None
+    subject: Annotated[str, UseSqlType(TextType())] = ""
     sender: Annotated[str | None, UseSqlType(TextType())] = None
     internal_date: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
     sent_at: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
-    size_bytes: Annotated[int, UseSqlType(IntegerType()), MailDdl.default(0)] = 0
-    flags: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("[]")] = (
-        Field(default_factory=list)
-    )
-    snippet: Annotated[str, UseSqlType(TextType()), MailDdl.default("")] = ""
+    size_bytes: Annotated[int, UseSqlType(IntegerType())] = 0
+    flags: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(default_factory=list)
+    snippet: Annotated[str, UseSqlType(TextType())] = ""
     body_text: Annotated[str | None, UseSqlType(TextType())] = None
     body_html: Annotated[str | None, UseSqlType(TextType())] = None
     raw_ref: Annotated[str | None, UseSqlType(TextType())] = None
-    sensitive: Annotated[bool, UseSqlType(BooleanType()), MailDdl.default(False)] = False
+    sensitive: Annotated[bool, UseSqlType(BooleanType())] = False
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
     )
@@ -289,9 +234,9 @@ class MailMessageHistory(AsyncActiveRecord):
     message_id: Annotated[uuid.UUID, UseSqlType(UUIDType())]
     owner_key: Annotated[str, UseSqlType(TextType())]
     event_type: Annotated[str, UseSqlType(TextType())]
-    detail_json: Annotated[
-        dict[str, Any], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("{}")
-    ] = Field(default_factory=dict)
+    detail_json: Annotated[dict[str, Any], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=dict
+    )
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
     )
@@ -309,34 +254,21 @@ class MailOutbox(AsyncActiveRecord):
         return "mail_outbox"
 
     id: Annotated[uuid.UUID, UseSqlType(UUIDType())] = Field(default_factory=uuid.uuid4)
-    owner_key: Annotated[
-        str,
-        UseSqlType(TextType()),
-        UseIndex(
-            "uq_mail_outbox_idempotency",
-            columns=["owner_key", "idempotency_key"],
-            unique=True,
-            if_not_exists=True,
-            partial_condition=lambda dialect: StringColumn(
-                dialect, "idempotency_key"
-            ).is_not_null(),
-        ),
-        UseIndex("idx_mail_outbox_owner", if_not_exists=True),
-    ]
+    owner_key: Annotated[str, UseSqlType(TextType())]
     account_id: Annotated[uuid.UUID | None, UseSqlType(UUIDType())] = None
-    to_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("[]")] = (
-        Field(default_factory=list)
+    to_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=list
     )
-    cc_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("[]")] = (
-        Field(default_factory=list)
+    cc_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=list
     )
-    bcc_addrs: Annotated[
-        list[str], UseSqlType(JsonBType()), JSON_ADAPTER, MailDdl.default("[]")
-    ] = Field(default_factory=list)
-    subject: Annotated[str, UseSqlType(TextType()), MailDdl.default("")] = ""
-    text_body: Annotated[str, UseSqlType(TextType()), MailDdl.default("")] = ""
+    bcc_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
+        default_factory=list
+    )
+    subject: Annotated[str, UseSqlType(TextType())] = ""
+    text_body: Annotated[str, UseSqlType(TextType())] = ""
     html_body: Annotated[str | None, UseSqlType(TextType())] = None
-    status: Annotated[str, UseSqlType(TextType()), MailDdl.default("draft")] = "draft"
+    status: Annotated[str, UseSqlType(TextType())] = "draft"
     idempotency_key: Annotated[str | None, UseSqlType(TextType())] = None
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
@@ -356,9 +288,7 @@ class MailDelegation(AsyncActiveRecord):
         return "mail_delegations"
 
     ticket_hash: Annotated[str, UseSqlType(TextType())]
-    owner_key: Annotated[
-        str, UseSqlType(TextType()), UseIndex("idx_mail_delegations_owner", if_not_exists=True)
-    ]
+    owner_key: Annotated[str, UseSqlType(TextType())]
     resource_type: Annotated[str, UseSqlType(TextType())]
     resource_id: Annotated[str, UseSqlType(TextType())]
     action: Annotated[str, UseSqlType(TextType())]
@@ -407,10 +337,8 @@ class MailCredential(AsyncActiveRecord):
         return "mail_credentials"
 
     id: Annotated[uuid.UUID, UseSqlType(UUIDType())] = Field(default_factory=uuid.uuid4)
-    owner_key: Annotated[
-        str, UseSqlType(TextType()), UseIndex("idx_mail_credentials_owner", if_not_exists=True)
-    ]
-    label: Annotated[str, UseSqlType(TextType()), MailDdl.default("")] = ""
+    owner_key: Annotated[str, UseSqlType(TextType())]
+    label: Annotated[str, UseSqlType(TextType())] = ""
     secret: Annotated[str, UseSqlType(TextType())]
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
@@ -435,10 +363,37 @@ MAIL_MODELS: tuple[type[AsyncActiveRecord], ...] = (
 
 
 class MailSchema:
-    """The mail schema as ActiveRecord models and their provisioning plan."""
+    """The mail schema: each table's named query, applied in creation order.
+
+    The plan is data, not SQL: ``steps`` names the queries of
+    :mod:`~rhosocial.email_tracker.storage.ddl` and the parameters the caller
+    decided (the deployment's schema, and whether the dialect can spell
+    ``IF NOT EXISTS``), and ``apply`` resolves each one on the backend's dialect
+    and executes it there.  Nothing here spells a statement, so the backend CLI
+    can resolve the identical queries, and a test can render the plan without a
+    database.
+    """
 
     MODELS: tuple[type[AsyncActiveRecord], ...] = MAIL_MODELS
     """Every table this application owns; ``table_name()`` is the one name."""
+
+    SCHEMA_QUERY: str = f"{ddl.__name__}.create_mail_schema"
+    """The named query that creates the deployment's namespace."""
+
+    INDEXES: tuple[tuple[str, str], ...] = (
+        ("mail_accounts", "idx_mail_accounts_owner"),
+        ("mail_servers", "idx_mail_servers_account"),
+        ("mail_servers", "idx_mail_servers_owner"),
+        ("mail_servers", "idx_mail_servers_lookup"),
+        ("mail_messages", "idx_mail_messages_owner"),
+        ("mail_messages", "idx_mail_messages_account"),
+        ("mail_messages", "idx_mail_messages_msgid"),
+        ("mail_outbox", "uq_mail_outbox_idempotency"),
+        ("mail_outbox", "idx_mail_outbox_owner"),
+        ("mail_delegations", "idx_mail_delegations_owner"),
+        ("mail_credentials", "idx_mail_credentials_owner"),
+    )
+    """``(table, index)`` for every index this application owns."""
 
     @classmethod
     def tables(cls) -> tuple[str, ...]:
@@ -446,32 +401,117 @@ class MailSchema:
         return tuple(model.table_name() for model in cls.MODELS)
 
     @classmethod
+    def qualification(cls, dialect: Any, schema: str | None) -> str | None:
+        """The schema *dialect* can qualify names with, or ``None``."""
+        if schema is None or not dialect.supports_schema():
+            return None
+        return schema
+
+    @classmethod
+    def query_path(cls, name: str) -> str:
+        """The dotted path of the named query that declares object *name*."""
+        return f"{ddl.__name__}.{name}"
+
+    @classmethod
+    def steps(
+        cls, dialect: Any, *, schema: str | None = None
+    ) -> tuple[tuple[str, dict[str, Any]], ...]:
+        """``((named query path, parameters), ...)`` in provisioning order.
+
+        The namespace comes first, then each table immediately followed by its
+        indexes.  ``if_not_exists`` is the dialect's own answer: a dialect that
+        cannot spell the clause gets ``False``, and :meth:`apply` guards those
+        statements by asking the backend what already exists.
+        """
+        qualified = cls.qualification(dialect, schema)
+        steps: list[tuple[str, dict[str, Any]]] = []
+        if qualified is not None:
+            steps.append(
+                (
+                    cls.SCHEMA_QUERY,
+                    {
+                        "schema": qualified,
+                        "if_not_exists": dialect.supports_schema_if_not_exists(),
+                    },
+                )
+            )
+        table_params: dict[str, Any] = {
+            "schema": qualified,
+            "if_not_exists": dialect.supports_if_not_exists_table(),
+        }
+        index_params: dict[str, Any] = {
+            "schema": qualified,
+            "if_not_exists": dialect.supports_index_if_not_exists(),
+        }
+        for table in cls.tables():
+            steps.append((cls.query_path(table), dict(table_params)))
+            steps.extend(
+                (cls.query_path(index), dict(index_params))
+                for owner, index in cls.INDEXES
+                if owner == table
+            )
+        return tuple(steps)
+
+    @classmethod
     async def apply(cls, backend: Any) -> tuple[str, ...]:
         """Create the schema and every table on *backend*; return the SQL.
 
-        Each model's declaration is derived into a ``CREATE TABLE`` chain by
-        the framework (columns, defaults, foreign keys, indexes), rendered on
-        the backend's dialect and applied by the framework's DDL executor.
-        Every statement is ``IF NOT EXISTS``, so a second run over a live
-        schema is a no-op.  The caller supplies the pooled backend, which is
-        also what resolves the deployment's schema for the model references.
+        Each step is the named query of :mod:`~rhosocial.email_tracker.storage.ddl`
+        resolved on the backend's dialect, executed through that same backend
+        with the DDL statement type.  A dialect that spells ``IF NOT EXISTS``
+        makes the plan re-runnable by itself; elsewhere the statement is guarded
+        by an introspection check, so a second run over a live schema is a no-op
+        either way.  The introspector's cache is dropped afterwards: the schema
+        changed under it.  The caller supplies the pooled backend, which is also
+        what resolves the deployment's schema for every statement.
         """
         dialect = backend.dialect
-        with FormatDialect(dialect):
-            executed: list[str] = []
-            schema_name = backend.get_default_schema()
-            if schema_name and dialect.supports_schema():
-                statement = CreateSchemaStatement(
-                    dialect, Schema(dialect, schema_name), if_not_exists=True
-                )
-                await backend.execute(
-                    *statement.to_sql(), options=ExecutionOptions(stmt_type=StatementType.DDL)
-                )
-                executed.append(statement.to_sql()[0])
-            executor = AsyncTableDDLExecutor(backend)
-            for model in cls.MODELS:
-                plan = TableDeriver(model, dialect).create_plan(if_not_exists=True)
-                rendered = [statement.to_sql()[0] for statement in plan.statements]
-                await executor.execute(plan)
-                executed.extend(rendered)
+        executed: list[str] = []
+        options = ExecutionOptions(stmt_type=StatementType.DDL)
+        for path, params in cls.steps(dialect, schema=backend.get_default_schema()):
+            statement = resolve_named_expression(path, dialect, params)
+            if not statement.if_not_exists and await cls.present(backend, statement):
+                continue
+            sql, binds = statement.to_sql()
+            await backend.execute(sql, binds, options=options)
+            executed.append(sql)
+        cls.forget(backend)
         return tuple(executed)
+
+    @classmethod
+    async def present(cls, backend: Any, statement: Any) -> bool:
+        """Whether *statement*'s object already exists on *backend*.
+
+        Only asked when the dialect cannot express ``IF NOT EXISTS``: the
+        introspection answer is the guard that keeps the plan re-runnable there.
+        """
+        introspector = getattr(backend, "introspector", None)
+        if introspector is None:
+            raise RuntimeError(
+                f"{type(backend).__name__} can neither spell IF NOT EXISTS nor "
+                f"introspect, so the mail schema cannot be applied idempotently"
+            )
+        if isinstance(statement, CreateSchemaStatement):
+            return statement.schema.name in await introspector.list_schemas()
+        if isinstance(statement, CreateTableStatement):
+            return bool(
+                await introspector.table_exists(statement.table.name, statement.table.schema_name)
+            )
+        if isinstance(statement, CreateIndexStatement):
+            return (
+                await introspector.get_index_info(
+                    statement.table.name,
+                    statement.index.name,
+                    statement.table.schema_name,
+                )
+                is not None
+            )
+        raise TypeError(f"no existence guard for {type(statement).__name__}")
+
+    @classmethod
+    def forget(cls, backend: Any) -> None:
+        """Drop the introspector's cached view, which this plan just changed."""
+        introspector = getattr(backend, "introspector", None)
+        clear = getattr(introspector, "clear_cache", None)
+        if callable(clear):
+            clear()
