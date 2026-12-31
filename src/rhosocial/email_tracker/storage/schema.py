@@ -36,7 +36,7 @@ from typing import Annotated, Any, ClassVar
 
 from pydantic import Field
 from rhosocial.activerecord.backend.expression import CreateSchemaStatement
-from rhosocial.activerecord.backend.expression.bases.bases import RenderDialect
+from rhosocial.activerecord.backend.expression.bases.bases import FormatDialect
 from rhosocial.activerecord.backend.expression.column_types import StringColumn
 from rhosocial.activerecord.backend.expression.objects import Schema, Table
 from rhosocial.activerecord.backend.expression.statements import (
@@ -108,7 +108,7 @@ class MailDdl:
         """A ``FOREIGN KEY`` constraint pointing at *table*.*column*.
 
         The referenced table is a declaration, not a rendering: its dialect
-        is resolved by the render that turns this into SQL (``RenderDialect``),
+        is resolved by the render that turns this into SQL (``FormatDialect``),
         and its schema by the connection the statement runs on -- the same
         schema the owning table resolves to.
         """
@@ -457,7 +457,7 @@ class MailSchema:
         also what resolves the deployment's schema for the model references.
         """
         dialect = backend.dialect
-        with RenderDialect(dialect):
+        with FormatDialect(dialect):
             executed: list[str] = []
             schema_name = backend.get_default_schema()
             if schema_name and dialect.supports_schema():

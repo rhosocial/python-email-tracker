@@ -3,7 +3,7 @@
 """The mail tables are ActiveRecord models, and their DDL comes from them.
 
 No database and no driver: each model's declaration is derived into DDL on a
-PostgreSQL dialect and rendered inside a ``RenderDialect`` block.  The tests
+PostgreSQL dialect and rendered inside a ``FormatDialect`` block.  The tests
 assert the facts a deployment depends on -- the table set, the column names,
 the primary keys, the foreign keys, the JSONB preparation, the partial unique
 index and the database-assigned surrogate key -- and that there is exactly one
@@ -13,7 +13,7 @@ definition of each table.
 from __future__ import annotations
 
 import pytest
-from rhosocial.activerecord.backend.expression.bases.bases import RenderDialect
+from rhosocial.activerecord.backend.expression.bases.bases import FormatDialect
 from rhosocial.activerecord.backend.expression.types import JsonBType
 from rhosocial.activerecord.backend.impl.postgres.dialect import PostgresDialect
 from rhosocial.activerecord.backend.type_adapter import JSONAdapter
@@ -42,7 +42,7 @@ def dialect() -> PostgresDialect:
 
 def plan_sql(model: type, dialect: PostgresDialect) -> list[str]:
     """The model's CREATE TABLE chain, rendered but not executed."""
-    with RenderDialect(dialect):
+    with FormatDialect(dialect):
         plan = TableDeriver(model, dialect).create_plan(if_not_exists=True)
         return [statement.to_sql()[0] for statement in plan.statements]
 
