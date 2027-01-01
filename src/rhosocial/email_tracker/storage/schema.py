@@ -4,20 +4,25 @@
 
 Every table of this application is encapsulated by exactly one model below: the
 model owns the table name and is the only way application code reads or writes
-those rows.  A model carries what a row needs -- the field, its SQL type, its
-adapter, the Python-side default -- and no DDL: each table, its columns,
-defaults, keys and indexes is one typed statement declared once in
+those rows.  A model carries what a row needs -- the field, its SQL type, the
+Python-side default -- and no DDL: each table, its columns, defaults, keys and
+indexes is one typed statement declared once in
 :mod:`~rhosocial.email_tracker.storage.ddl`, as a named query that renders on the
 dialect of the backend that applies it.  There is no second table definition.
 
 Two things are declared here that a reader will look for:
 
-``JSON_ADAPTER``
-    JSONB columns are Pydantic ``dict`` / ``list`` fields carrying
-    ``UseSqlType(JsonBType())``; ``UseAdapter(JSONAdapter(), str)`` is the
-    preparation pair that serialises the document for the driver and decodes
-    the document it returns.  Without the adapter a ``list`` reaches the
-    server as a PostgreSQL array literal, which a ``jsonb`` column rejects.
+JSONB columns
+    the document fields are Pydantic ``dict`` / ``list`` fields carrying
+    ``UseSqlType(JsonBType())`` and nothing else.  The SQL type takes part in
+    adapter selection: a container declared JSON-typed is handed to the
+    backend's JSON adapter on the insert and bulk-update paths and decoded on
+    the way back, so how a ``dict`` or a ``list`` reaches the driver is the
+    framework's decision, not this repository's -- the framework's guard tests
+    for ``get_field_type_adapters`` hold it.  A field that must bind another
+    way declares its own ``UseAdapter``; none here does.  ``jsonb``, not
+    ``json``: a document is stored once per row as binary, so a document field
+    is one value a jsonb operator can query, never a PostgreSQL array.
 
 ``MailSchema``
     the ordered provisioning plan: create the schema (when the dialect has
@@ -55,9 +60,8 @@ from rhosocial.activerecord.backend.expression.types import (
 from rhosocial.activerecord.backend.named_expression import resolve_named_expression
 from rhosocial.activerecord.backend.options import ExecutionOptions
 from rhosocial.activerecord.backend.schema import StatementType
-from rhosocial.activerecord.backend.type_adapter import JSONAdapter
 from rhosocial.activerecord.base.field_proxy import FieldProxy
-from rhosocial.activerecord.base.fields import UseAdapter, UseSqlType
+from rhosocial.activerecord.base.fields import UseSqlType
 from rhosocial.activerecord.field.composite_pk import CompositePKMixin
 from rhosocial.activerecord.model import AsyncActiveRecord
 
@@ -86,12 +90,6 @@ class Clock:
     def now() -> datetime:
         """One instant, in UTC, as a timezone-aware datetime."""
         return datetime.now(timezone.utc)
-
-
-#: JSONB columns are documents; this is the adapter pair that makes a ``dict``
-#: or a ``list`` reach a PostgreSQL ``jsonb`` column as JSON rather than as an
-#: array literal, and come back decoded.
-JSON_ADAPTER = UseAdapter(JSONAdapter(), str)
 
 
 class MailAccount(AsyncActiveRecord):
@@ -142,9 +140,7 @@ class MailServer(AsyncActiveRecord):
     enabled: Annotated[bool, UseSqlType(BooleanType())] = True
     status: Annotated[str, UseSqlType(TextType())] = "active"
     detached_at: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
-    config_json: Annotated[dict[str, Any], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=dict
-    )
+    config_json: Annotated[dict[str, Any], UseSqlType(JsonBType())] = Field(default_factory=dict)
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
     )
@@ -166,15 +162,9 @@ class MailCapabilitySnapshot(AsyncActiveRecord):
 
     server_id: Annotated[uuid.UUID, UseSqlType(UUIDType())]
     role: Annotated[str, UseSqlType(TextType())]
-    declared: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=list
-    )
-    supported: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=list
-    )
-    unsupported: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=list
-    )
+    declared: Annotated[list[str], UseSqlType(JsonBType())] = Field(default_factory=list)
+    supported: Annotated[list[str], UseSqlType(JsonBType())] = Field(default_factory=list)
+    unsupported: Annotated[list[str], UseSqlType(JsonBType())] = Field(default_factory=list)
     probed_at: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
     error: Annotated[str | None, UseSqlType(TextType())] = None
 
@@ -205,7 +195,7 @@ class MailMessage(AsyncActiveRecord):
     internal_date: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
     sent_at: Annotated[datetime | None, UseSqlType(TimestampTzType())] = None
     size_bytes: Annotated[int, UseSqlType(IntegerType())] = 0
-    flags: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(default_factory=list)
+    flags: Annotated[list[str], UseSqlType(JsonBType())] = Field(default_factory=list)
     snippet: Annotated[str, UseSqlType(TextType())] = ""
     body_text: Annotated[str | None, UseSqlType(TextType())] = None
     body_html: Annotated[str | None, UseSqlType(TextType())] = None
@@ -234,9 +224,7 @@ class MailMessageHistory(AsyncActiveRecord):
     message_id: Annotated[uuid.UUID, UseSqlType(UUIDType())]
     owner_key: Annotated[str, UseSqlType(TextType())]
     event_type: Annotated[str, UseSqlType(TextType())]
-    detail_json: Annotated[dict[str, Any], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=dict
-    )
+    detail_json: Annotated[dict[str, Any], UseSqlType(JsonBType())] = Field(default_factory=dict)
     created_at: Annotated[datetime, UseSqlType(TimestampTzType())] = Field(
         default_factory=Clock.now
     )
@@ -256,15 +244,9 @@ class MailOutbox(AsyncActiveRecord):
     id: Annotated[uuid.UUID, UseSqlType(UUIDType())] = Field(default_factory=uuid.uuid4)
     owner_key: Annotated[str, UseSqlType(TextType())]
     account_id: Annotated[uuid.UUID | None, UseSqlType(UUIDType())] = None
-    to_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=list
-    )
-    cc_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=list
-    )
-    bcc_addrs: Annotated[list[str], UseSqlType(JsonBType()), JSON_ADAPTER] = Field(
-        default_factory=list
-    )
+    to_addrs: Annotated[list[str], UseSqlType(JsonBType())] = Field(default_factory=list)
+    cc_addrs: Annotated[list[str], UseSqlType(JsonBType())] = Field(default_factory=list)
+    bcc_addrs: Annotated[list[str], UseSqlType(JsonBType())] = Field(default_factory=list)
     subject: Annotated[str, UseSqlType(TextType())] = ""
     text_body: Annotated[str, UseSqlType(TextType())] = ""
     html_body: Annotated[str | None, UseSqlType(TextType())] = None

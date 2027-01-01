@@ -5,7 +5,7 @@
 No database and no driver: each named query of
 :mod:`rhosocial.email_tracker.storage.ddl` is built on a PostgreSQL dialect and
 rendered.  The tests assert the facts a deployment depends on -- the table set,
-the column names, the primary keys, the foreign keys, the JSONB preparation, the
+the column names, the primary keys, the foreign keys, the document columns, the
 partial unique index and the database-assigned surrogate key -- and that the
 provisioning plan names exactly the objects that are declared, once.
 """
@@ -13,7 +13,7 @@ provisioning plan names exactly the objects that are declared, once.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, get_origin
 
 import pytest
 from rhosocial.activerecord.backend.expression import (
@@ -26,7 +26,6 @@ from rhosocial.activerecord.backend.impl.postgres.dialect import PostgresDialect
 from rhosocial.activerecord.backend.named_expression import resolve_named_expression
 from rhosocial.activerecord.backend.options import ExecutionOptions
 from rhosocial.activerecord.backend.schema import StatementType
-from rhosocial.activerecord.backend.type_adapter import JSONAdapter
 
 from rhosocial.email_tracker.storage import ddl, schema
 
@@ -40,6 +39,20 @@ TABLES = (
     "mail_delegations",
     "mail_sync_state",
     "mail_credentials",
+)
+
+#: Every column that holds a document, and the model that maps it: the JSONB
+#: columns are exactly these, each a ``dict`` or a ``list`` field.
+DOCUMENT_FIELDS = (
+    (schema.MailServer, "config_json"),
+    (schema.MailCapabilitySnapshot, "declared"),
+    (schema.MailCapabilitySnapshot, "supported"),
+    (schema.MailCapabilitySnapshot, "unsupported"),
+    (schema.MailMessage, "flags"),
+    (schema.MailMessageHistory, "detail_json"),
+    (schema.MailOutbox, "to_addrs"),
+    (schema.MailOutbox, "cc_addrs"),
+    (schema.MailOutbox, "bcc_addrs"),
 )
 
 INDEXES = (
@@ -122,16 +135,27 @@ class TestColumnMapping:
             assert schema.MailServer.get_column_name(field) == field
 
     def test_json_columns_are_documents(self) -> None:
-        for model, field in (
-            (schema.MailServer, "config_json"),
-            (schema.MailMessage, "flags"),
-            (schema.MailOutbox, "to_addrs"),
-            (schema.MailCapabilitySnapshot, "supported"),
-        ):
-            adapters = model.__field_adapters__.get(field) or []
-            assert any(isinstance(adapter, JSONAdapter) for adapter, _target in adapters)
-            sql_type = model.column_data_type(field)
-            assert isinstance(sql_type.data_type, JsonBType)
+        """A document column declares its jsonb type and no adapter of its own.
+
+        How the document reaches the driver is not this repository's to declare:
+        a ``dict`` / ``list`` field whose ``UseSqlType`` names a JSON type is
+        routed to the backend's JSON adapter on the insert and bulk-update
+        paths by the framework's adapter selection, which its own guard tests
+        pin (``get_field_type_adapters``).  The one thing worth guarding here
+        is the absence of a manual adapter: declaring one would mean the
+        framework's answer is being overridden.
+        """
+        declared = [
+            (model, name)
+            for model in schema.MAIL_MODELS
+            for name in model.model_fields
+            if isinstance(model.column_data_type(name).data_type, JsonBType)
+        ]
+        assert declared == list(DOCUMENT_FIELDS)
+        for model, field in DOCUMENT_FIELDS:
+            container = get_origin(model.model_fields[field].annotation)
+            assert container in (dict, list), field
+            assert not model.__field_adapters__.get(field), field
 
 
 class TestNamedQueries:

@@ -16,16 +16,19 @@ terminates TLS with its own root certificate.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from rhosocial.activerecord.backend.expression.types import JsonBType
 from rhosocial.activerecord.backend.impl.postgres.backend import AsyncPostgresBackend
 from rhosocial.activerecord.backend.impl.postgres.config import PostgresConnectionConfig
 from rhosocial.activerecord.backend.options import ExecutionOptions
 from rhosocial.activerecord.backend.schema import StatementType
+from rhosocial.activerecord.backend.type_adapter import JSONAdapter
 from rhosocial.activerecord.connection.pool import AsyncBackendPool, PoolConfig
 
 from rhosocial.email_tracker.core.account.models import (
@@ -102,6 +105,18 @@ async def test_repositories_round_trip_on_postgres() -> None:
             second = await MailSchema.apply(backend)
             assert len(first) == len(second), "the provisioning plan is re-runnable"
 
+        async with pool.connection():
+            # No document column declares an adapter: the framework's adapter
+            # selection reads the declared jsonb SQL type and picks the JSON
+            # adapter, so a ``list`` is stored as a document, not as an array.
+            for model in MailSchema.MODELS:
+                selected = model.get_field_type_adapters()
+                for name in model.model_fields:
+                    if not isinstance(model.column_data_type(name).data_type, JsonBType):
+                        continue
+                    assert model.__field_adapters__.get(name) is None, name
+                    assert isinstance(selected[name][0], JSONAdapter), name
+
         owner = OwnerKey.local("42")
         account = MailAccount(
             id=uuid.uuid4(),
@@ -159,6 +174,17 @@ async def test_repositories_round_trip_on_postgres() -> None:
         await outbox.create(draft)
         stored = await outbox.get(str(owner), draft.draft_id)
         assert stored is not None and stored.to == ("bob@example.test",)
+        async with pool.connection() as backend:
+            stored_text = (
+                await backend.execute(
+                    "SELECT to_addrs::text AS to_addrs, cc_addrs::text AS cc_addrs"
+                    f' FROM "{schema}"."mail_outbox"'
+                )
+            ).data[0]
+        # The column holds a JSON array; a PostgreSQL array literal would make
+        # json.loads fail rather than yield the recipient list.
+        assert json.loads(stored_text["to_addrs"]) == ["bob@example.test"]
+        assert json.loads(stored_text["cc_addrs"]) == ["carol@example.test"]
         sent, replayed = await outbox.mark_sent(str(owner), draft.draft_id, "key-1")
         assert sent is not None and sent.status == "sent" and replayed is False
         replay, replayed_again = await outbox.mark_sent(str(owner), draft.draft_id, "key-1")
